@@ -6487,6 +6487,20 @@ async def weekly_incomplete_report(token: str = Query(default=""), days: int = Q
     if is_dry:
         return _json(out)
 
+    # SATURDAY-ONLY SEND GUARD — the weekly report must go out only on its scheduled Saturday,
+    # never on any other day, and at most once that day. Any off-schedule trigger (a manual URL
+    # open, a stray cron, or a second pinger) becomes a no-op. dry=1 previews stay allowed any day.
+    _now_ist = datetime.now(IST)
+    if _now_ist.weekday() != 5:   # 5 == Saturday
+        out["sent"] = []
+        out["skipped"] = "not Saturday — the weekly incomplete-PM report sends only on Saturdays"
+        return _json(out)
+    _wk_key = "weekly_incomplete_sent"
+    if (await db.fetchval("SELECT mval FROM maint_meta WHERE mkey=$1", _wk_key)) == _now_ist.strftime("%Y-%m-%d"):
+        out["sent"] = []
+        out["skipped"] = "already sent today"
+        return _json(out)
+
     from .. import overdue_img
     from ..notify import send_email_image
     png = overdue_img.build_weekly_incomplete_png(week_range, rows)
@@ -6516,6 +6530,9 @@ async def weekly_incomplete_report(token: str = Query(default=""), days: int = Q
             res["whatsapp"] = "no mobile on file"
         sends.append(res)
     out["sent"] = sends
+    # remember we sent today so a later Saturday trigger won't send a duplicate
+    await db.execute("INSERT INTO maint_meta (mkey,mval) VALUES ($1,$2) "
+                     "ON CONFLICT (mkey) DO UPDATE SET mval=$2", _wk_key, _now_ist.strftime("%Y-%m-%d"))
     return _json(out)
 
 
