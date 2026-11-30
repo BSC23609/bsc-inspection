@@ -6733,7 +6733,10 @@ async def _run_reminders(dry: bool = False, kind: str = "all",
     # board_mode=True makes sup_pm/sup_bd the COMPLETE board for that PNG: every daily and
     # quarterly OVERDUE, every open breakdown, and every DUE-TODAY item — assigned or not —
     # rather than the narrower supervisor escalation (which omits assigned due/breakdown).
-    allow_overdue = True if force_overdue else (9 <= datetime.now(IST).hour < 19)
+    # The overdue digest is held on Sundays (weekday()==6); the on-demand PNG (force_overdue)
+    # still renders any day. Only this digest's send is affected — no other reminder changes.
+    allow_overdue = True if force_overdue else (
+        9 <= datetime.now(IST).hour < 19 and datetime.now(IST).weekday() != 6)
     # The per-person due-today digest is confined to the same plant window 09:00–before
     # 19:00 IST, so a stray off-hours cron run (GitHub Actions drifts) never sends at night.
     allow_due = 9 <= datetime.now(IST).hour < 19
