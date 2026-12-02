@@ -484,6 +484,22 @@ async def coil_purge_stray_cells(token: str = Query(default=""), batch: str = Qu
     return JSONResponse(jsonable_encoder(out), headers={"Cache-Control": "no-store"})
 
 
+async def _unique_inward_fn(rec_id, batch, vehicle, created_at) -> str:
+    """OneDrive file name for an inward record, unique on the app's own coil identity
+    (batch + vehicle + date). The legacy name was <batch>_(date)_Inward, which COLLIDES when the
+    same coil number arrives on the same day on a different vehicle — the two reports then overwrite
+    each other in OneDrive. Keep the legacy name when it is free; otherwise add the vehicle number
+    (then the record id) so each receipt keeps its own PDF."""
+    base = odsync.legacy_file_name(batch, created_at, "Inward")
+    if not await db.fetchval("SELECT 1 FROM coil_inward WHERE file_name=$1 AND id<>$2 LIMIT 1", base, rec_id):
+        return base
+    if vehicle:
+        alt = odsync.legacy_file_name(f"{batch} {vehicle}", created_at, "Inward")
+        if not await db.fetchval("SELECT 1 FROM coil_inward WHERE file_name=$1 AND id<>$2 LIMIT 1", alt, rec_id):
+            return alt
+    return odsync.legacy_file_name(f"{batch} {vehicle or ''} {rec_id}", created_at, "Inward")
+
+
 async def od_sync(rec_id: int, excel: bool = True, dedupe: bool = False, pdf: bool = True,
                   excel_update_ref: str = "") -> dict:
     """Write one coil record to OneDrive (PDF + InwardLog row). Awaited inside the
@@ -498,8 +514,9 @@ async def od_sync(rec_id: int, excel: bool = True, dedupe: bool = False, pdf: bo
         st.fail("record", "not found in database")
         return await odsync.record(st)
     r = dict(row)
-    fn = r.get("file_name") or odsync.legacy_file_name(r.get("batch_number"), r.get("created_at"), "Inward")
-    if not r.get("file_name"):
+    fn = r.get("file_name")
+    if not fn:
+        fn = await _unique_inward_fn(rec_id, r.get("batch_number"), r.get("vehicle_number"), r.get("created_at"))
         await db.execute("UPDATE coil_inward SET file_name=$1 WHERE id=$2", fn, rec_id)
     token = await st.run("OneDrive sign-in", graph.get_token())
     if not token:
@@ -548,6 +565,52 @@ async def od_sync(rec_id: int, excel: bool = True, dedupe: bool = False, pdf: bo
     if excel:
         await st.run("Excel log (Inward_Log.xlsx)", _xlsx())
     return await odsync.record(st)
+
+
+@router.get("/fix-dupe-names")
+async def coil_fix_dupe_names(token: str = Query(default=""), dry: int = Query(default=1),
+                             emp: dict = Depends(current_employee)):
+    """Repair inward reports that share one OneDrive file name (same coil number + same day on a
+    different vehicle), so each receipt gets its own PDF. Keeps the earliest record on the legacy
+    name and renames the rest with the vehicle number, then re-uploads each PDF. dry=1 previews.
+    Admin session or ?token=AGENT_TOKEN."""
+    await ensure_table()
+    if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+        raise HTTPException(403, "Admins only")
+    rows = await db.fetch("SELECT id, batch_number, vehicle_number, created_at, file_name "
+                          "FROM coil_inward ORDER BY id")
+    groups: dict = {}
+    for r in rows:
+        base = r["file_name"] or odsync.legacy_file_name(r["batch_number"], r["created_at"], "Inward")
+        groups.setdefault(base, []).append(dict(r))
+    is_dry = bool(int(dry))
+    changes = []
+    resynced = 0
+    for base, recs in groups.items():
+        if len(recs) < 2:
+            continue
+        recs.sort(key=lambda x: x["id"])
+        for i, rec in enumerate(recs):
+            if i == 0:
+                newfn = base
+            else:
+                veh = rec.get("vehicle_number") or ""
+                newfn = odsync.legacy_file_name(f"{rec['batch_number']} {veh}", rec["created_at"], "Inward") \
+                    if veh else odsync.legacy_file_name(f"{rec['batch_number']} {rec['id']}", rec["created_at"], "Inward")
+                if await db.fetchval("SELECT 1 FROM coil_inward WHERE file_name=$1 AND id<>$2 LIMIT 1", newfn, rec["id"]):
+                    newfn = odsync.legacy_file_name(f"{rec['batch_number']} {veh} {rec['id']}", rec["created_at"], "Inward")
+            changes.append({"id": rec["id"], "vehicle": rec.get("vehicle_number"),
+                            "coil": rec.get("batch_number"), "old": rec.get("file_name"), "new": newfn})
+            if not is_dry:
+                if newfn != rec.get("file_name"):
+                    await db.execute("UPDATE coil_inward SET file_name=$1 WHERE id=$2", newfn, rec["id"])
+                await od_sync(rec["id"], excel=False, pdf=True)
+                resynced += 1
+    return JSONResponse({"dry_run": is_dry,
+                         "colliding_groups": sum(1 for b, rs in groups.items() if len(rs) > 1),
+                         "records_affected": len(changes), "resynced": resynced,
+                         "changes": changes[:200]},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/photo-stats")
