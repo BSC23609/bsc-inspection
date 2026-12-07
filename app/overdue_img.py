@@ -340,8 +340,9 @@ def build_weekly_incomplete_png(week_range, rows):
             logo_w = lw + 18
     except Exception:
         logo_w = 0
-    d.text((MARGIN + logo_w, y + 6), "WEEKLY INCOMPLETE PM", font=f_title, fill=NAVY)
-    d.text((MARGIN + logo_w, y + 48), f"Daily PM not completed  |  {week_range}", font=f_sub, fill=MUT)
+    d.text((MARGIN + logo_w, y + 4), "WEEKLY INCOMPLETE PM", font=f_title, fill=NAVY)
+    d.text((MARGIN + logo_w, y + 44), f"Daily PM not completed  |  {week_range}", font=f_sub, fill=MUT)
+    d.text((MARGIN + logo_w, y + 72), "Report schedule: every Saturday at 8:00 PM", font=f_foot, fill=NAVY)
     y += HEADER_H
 
     x = MARGIN
