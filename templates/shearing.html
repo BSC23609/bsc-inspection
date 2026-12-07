@@ -904,7 +904,7 @@ async function shInit(){
   mpRender('sh'); buildShPQ(); renderTolToggle('sh'); renderRefBlocks('sh');
   if(!document.querySelector('#sh_rows tr')) addShRow();
   if(!document.querySelector('#sh_osz_rows tr')) addShOszRow();
-  var n=new Date(); var d=document.getElementById('sh_date'); if(d&&!d.value)d.value=n.getFullYear()+'-'+_pad(n.getMonth()+1)+'-'+_pad(n.getDate());
+  var n=new Date(); var d=document.getElementById('sh_date'); var _shtd=n.getFullYear()+'-'+_pad(n.getMonth()+1)+'-'+_pad(n.getDate()); if(d){d.max=_shtd; if(!d.value)d.value=_shtd;}
   shLoad();
 }
 async function shLoad(){
@@ -996,6 +996,8 @@ function shReset(){
 function shCancel(){shReset();window.scrollTo({top:0,behavior:'smooth'});}
 async function shSubmit(){
   var d=collectShearing();
+  var _td=(function(){var n=new Date();return n.getFullYear()+'-'+_pad(n.getMonth()+1)+'-'+_pad(n.getDate());})();
+  if(d.date&&d.date>_td){toast('err','Date cannot be in the future — select today or a past date');return;}
   if(!d.customer_name){toast('err','Enter the customer name');return;}
   if(!d.batch_number){toast('err','Enter the batch number');return;}
   if(!d.grade){toast('err','Select the grade');return;}

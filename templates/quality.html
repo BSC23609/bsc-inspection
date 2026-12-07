@@ -753,7 +753,7 @@ async function qlInit(){
   mpRender('q'); buildPQ(); renderTolToggle('q'); renderRefBlocks('q');
   if(!document.querySelector('#q_groups > div')) addCutGroup();
   var n=new Date();
-  var d=document.getElementById('q_date'); if(d&&!d.value)d.value=n.getFullYear()+'-'+_pad(n.getMonth()+1)+'-'+_pad(n.getDate());
+  var d=document.getElementById('q_date'); var _qtd=n.getFullYear()+'-'+_pad(n.getMonth()+1)+'-'+_pad(n.getDate()); if(d){d.max=_qtd; if(!d.value)d.value=_qtd;}
   var t=document.getElementById('q_time'); if(t&&!t.value)t.value=_pad(n.getHours())+':'+_pad(n.getMinutes());
   qlLoad();
 }
@@ -839,6 +839,8 @@ function qlReset(){ document.getElementById('q_edit_id').value=''; document.getE
 function qlCancel(){qlReset();window.scrollTo({top:0,behavior:'smooth'});}
 async function qlSubmit(){
   var d=collectQuality();
+  var _td=(function(){var n=new Date();return n.getFullYear()+'-'+_pad(n.getMonth()+1)+'-'+_pad(n.getDate());})();
+  if(d.date&&d.date>_td){toast('err','Date of inspection cannot be in the future — select today or a past date');return;}
   if(!d.coil_number){toast('err','Enter the coil number');return;}
   if(!d.batch_number){toast('err','Enter the batch number');return;}
   if(!d.inspector){toast('err','Enter who inspected');return;}

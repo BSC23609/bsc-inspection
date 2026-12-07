@@ -303,7 +303,7 @@ async function scanPick(inp){
 function coilReset(){
   scanClearMarks();scanBar('','');
   document.getElementById('c_edit_id').value='';
-  (function(){var n=new Date(),e=document.getElementById('c_date');if(e)e.value=n.getFullYear()+'-'+pad(n.getMonth()+1)+'-'+pad(n.getDate());})();
+  (function(){var n=new Date(),t=n.getFullYear()+'-'+pad(n.getMonth()+1)+'-'+pad(n.getDate()),e=document.getElementById('c_date');if(e){e.value=t;e.max=t;}})();
   ['c_vehicle','c_batch','c_thick','c_weight','c_coilid','c_actthick','c_actwidth','c_remarks','c_make','c_grade','c_width','c_dmg','c_insp'].forEach(function(i){var e=document.getElementById(i);if(e)e.value='';});
   ['c_make_oth','c_grade_oth','c_width_oth','c_dmg_oth','c_insp_oth'].forEach(function(i){var e=document.getElementById(i);if(e){e.value='';e.style.display='none';}});
   document.querySelectorAll('.pill.on').forEach(function(p){p.classList.remove('on');});
@@ -402,6 +402,7 @@ async function coilSubmit(){
     id_sticker:v('c_sticker'),edge_inner:v('c_ei'),edge_outer:v('c_eo'),scratch:v('c_scr'),strapping:v('c_strap'),rust:v('c_rust'),
     other_damages:pillVal('c_dmg'),wheels_india:v('c_wheels')||'No',inspected_by:pillVal('c_insp'),remarks:v('c_remarks'),
     coil_photo:v('c_coil_photo'),sticker_photo:v('c_sticker_photo')};
+  if(p.log_date>_today){toast('err','Inspection date cannot be in the future — select today or a past date');return;}
   if(!p.vehicle_number){toast('err','Enter the vehicle number');return;}
   if(!p.batch_number){toast('err','Enter the batch number');return;}
   if(!p.make_of_coil){toast('err','Select the make of coil');return;}

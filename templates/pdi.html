@@ -88,7 +88,7 @@ document.addEventListener('click',function(e){var b=e.target.closest?e.target.cl
 function pdiAddItem(data){
   pdiCount++;var id=pdiCount;data=data||{};
   var sp=data.spec||{},ob=data.obs||{},ch=data.checks||{};
-  function inp(sfx,val,type){return '<input id="pi'+id+'_'+sfx+'"'+(type?(' type="'+type+'"'):'')+' value="'+esc(val||'')+'" oninput="pdiFlag('+id+')">';}
+  function inp(sfx,val,type){return '<input id="pi'+id+'_'+sfx+'"'+(type?(' type="'+type+'"'):'')+(type==='date'?(' max="'+today()+'"'):'')+' value="'+esc(val||'')+'" oninput="pdiFlag('+id+')">';}
   function chk(sfx,val){var o=['','OK','NOT OK'];return '<select id="pi'+id+'_'+sfx+'" onchange="pdiFlag('+id+')">'+o.map(function(x){return '<option'+(val===x?' selected':'')+'>'+(x||'—')+'</option>';}).join('')+'</select>';}
   function fld(lab,inner){return '<div class="field"><label>'+lab+'</label>'+inner+'</div>';}
   var card=document.createElement('div');card.className='pdi-item';card.id='pi_'+id;
@@ -122,7 +122,7 @@ async function pdiReset(scroll){
   document.getElementById('pdi_customer').value='';document.getElementById('pdi_inspected').value='';
   document.querySelectorAll('#pdi_insp .pill.on').forEach(function(p){p.classList.remove('on');});
   document.getElementById('pdi_items').innerHTML='';pdiCount=0;pdiAddItem();
-  document.getElementById('pdi_date').value=today();
+  (function(){var _pd=document.getElementById('pdi_date');_pd.value=today();_pd.max=today();})();
   await pdiNextNumber();
   if(scroll)window.scrollTo({top:0,behavior:'smooth'});
 }
@@ -175,6 +175,9 @@ async function pdiSubmit(){
   if(!items.length){toast('err','Add at least one item row');return;}
   if(!v('pdi_report_no')){await pdiNextNumber();}          // try to fill it; server assigns if still blank
   var payload={report_no:v('pdi_report_no'),report_date:v('pdi_date'),customer:v('pdi_customer'),items:items,inspected_by:v('pdi_inspected')};
+  var _td=today();
+  if(payload.report_date&&payload.report_date>_td){toast('err','Report date cannot be in the future — select today or a past date');return;}
+  for(var _i=0;_i<items.length;_i++){if(items[_i]&&items[_i].date&&items[_i].date>_td){toast('err','Item '+(_i+1)+' date cannot be in the future — select today or a past date');return;}}
   var b=document.getElementById('pdi_save');b.disabled=true;var lbl=b.textContent;b.textContent='Submitting…';
   try{var r=await fetch('/pdi/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     var d=await r.json().catch(function(){return{};});if(!r.ok||!d.ok)throw new Error(d.detail||'Submit failed');

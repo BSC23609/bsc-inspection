@@ -341,6 +341,8 @@ def _summ(data: dict):
         log_date = date.fromisoformat(d) if d else None
     except ValueError:
         log_date = None
+    if log_date and log_date > datetime.now(IST).date():
+        raise HTTPException(400, "Date cannot be in the future — select today or a past date")
     return {
         "log_date": log_date,
         "customer_name": (data.get("customer_name") or "")[:120],

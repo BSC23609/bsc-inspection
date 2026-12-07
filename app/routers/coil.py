@@ -6,7 +6,7 @@ import base64
 import json as _json
 import os as _os
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -246,6 +246,8 @@ async def _normalize(b: CoilIn):
         d = date.fromisoformat(str(b.log_date)[:10])
     except ValueError:
         raise HTTPException(400, "bad log_date")
+    if d > datetime.now(IST).date():
+        raise HTTPException(400, "Inspection date cannot be in the future — select today or a past date")
 
     # photos: only upload fresh data: URLs; keep existing OneDrive paths as-is
     coil_photo, sticker_photo = b.coil_photo or "", b.sticker_photo or ""

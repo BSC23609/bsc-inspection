@@ -364,6 +364,17 @@ async def pdi_submit(body: PdiIn, emp: dict = Depends(require_employee)):
         rdate = date.fromisoformat(str(body.report_date)[:10]) if body.report_date else None
     except ValueError:
         rdate = None
+    _today = datetime.now(IST).date()
+    if rdate and rdate > _today:
+        raise HTTPException(400, "Report date cannot be in the future — select today or a past date")
+    for _it in (body.items or []):
+        _dv = str((_it or {}).get("date") or "")[:10]
+        try:
+            _idt = date.fromisoformat(_dv) if _dv else None
+        except ValueError:
+            _idt = None
+        if _idt and _idt > _today:
+            raise HTTPException(400, "An item date cannot be in the future — select today or a past date")
     try:
         await db.execute(
             "INSERT INTO pdi_reports (report_no,report_date,customer,items,inspected_by,reviewed_by,"

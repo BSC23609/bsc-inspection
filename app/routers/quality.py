@@ -256,6 +256,8 @@ def _summ(data: dict):
         log_date = date.fromisoformat(d) if d else None
     except ValueError:
         log_date = None
+    if log_date and log_date > datetime.now(IST).date():
+        raise HTTPException(400, "Date of inspection cannot be in the future — select today or a past date")
     def _int(v):
         try:
             return int(float(v))
