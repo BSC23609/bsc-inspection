@@ -6495,6 +6495,12 @@ async def weekly_incomplete_report(token: str = Query(default=""), days: int = Q
         out["sent"] = []
         out["skipped"] = "not Saturday — the weekly incomplete-PM report sends only on Saturdays"
         return _json(out)
+    # ...and never before noon — the scheduled send is 12:00 PM, so any earlier Saturday trigger
+    # (e.g. a 9 AM cron ping) is held. The first trigger at/after 12:00 does the one send.
+    if _now_ist.hour < 12:
+        out["sent"] = []
+        out["skipped"] = "before 12:00 PM — the weekly incomplete-PM report sends only from 12 PM Saturday"
+        return _json(out)
     _wk_key = "weekly_incomplete_sent"
     if (await db.fetchval("SELECT mval FROM maint_meta WHERE mkey=$1", _wk_key)) == _now_ist.strftime("%Y-%m-%d"):
         out["sent"] = []
