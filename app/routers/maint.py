@@ -6245,13 +6245,13 @@ async def mark_daily_done(token: str = Query(default=""),
 async def daily_close(token: str = Query(default=""), date: str = Query(default=""),
                       dry: int = Query(default=0), emp: dict = Depends(current_employee)):
     """7 PM plant close for DAILY PM. For each active daily checklist whose day (today, or the
-    given ?date=YYYY-MM-DD) is NOT fully complete:
-      - a SINGLE-assignee machine, OR a multi-assignee machine with NO completions -> DELETE the
-        day's work order (its logs, per-checkpoint done rows and absent marks) so nothing
-        incomplete lingers in the Monitor or as a PDF;
-      - a MULTI-assignee machine with at least one completer -> FINALIZE the OneDrive PDF with the
-        missing person(s) shown as 'Incomplete' and the completed results kept unchanged.
-    Fully-complete days already filed their PDF at completion and are skipped. Idempotent.
+    given ?date=YYYY-MM-DD) is NOT fully complete, FINALIZE an 'Incomplete' OneDrive PDF: every
+    checkpoint not done by the 7 PM close is shown as 'Incomplete' with the person it was assigned
+    to, and any completed checks are kept. This applies to every incomplete machine — single-
+    assignee or multi-assignee — so OneDrive always carries an Incomplete report that matches the
+    board/Monitor (never left as 'Pending', never silently dropped). Nothing is deleted.
+    Fully-complete days already filed their PDF at completion and are skipped. Idempotent (the
+    PDF is a fixed name per machine/day, so a re-run just overwrites it).
     Admin session or ?token=AGENT_TOKEN. Quarterly / Unscheduled / Breakdown are never touched.
     Called by the maint-daily-close workflow at ~7:05 PM IST; add &dry=1 to preview."""
     await ensure_tables()
@@ -6269,14 +6269,13 @@ async def daily_close(token: str = Query(default=""), date: str = Query(default=
     if not _daily_closed(tdate):
         return _json({"date": pk, "open": True,
                       "note": "Day is still open (before 7 PM) — nothing to close yet.",
-                      "already_complete": 0, "deleted_single_or_empty": [],
-                      "finalized_multi_incomplete": []})
+                      "already_complete": 0, "finalized_incomplete": []})
     if _is_offday(tdate):
         return _json({"date": pk, "skipped": "off-day (Sunday/holiday) — no daily PM",
-                      "deleted": [], "finalized": [], "already_complete": 0})
+                      "finalized_incomplete": [], "already_complete": 0})
     sched = await _schedule_rows()
     seen = set()
-    deleted, finalized, complete = [], [], 0
+    finalized, complete = [], 0
     for s in sched:
         if not s.get("active"):
             continue
@@ -6305,33 +6304,24 @@ async def daily_close(token: str = Query(default=""), date: str = Query(default=
             continue
         assignees = {r["assigned_emp_id"] for r in cps
                      if r["assigned_emp_id"] and r["assigned_emp_id"] not in absent}
-        any_completer = any(cid_ in done_ids for cid_ in required)
         label = s.get("asset_code") or str(clid)
-        if len(assignees) <= 1 or not any_completer:
-            # single-assignee incomplete, OR multi-assignee with zero completions -> delete the day
-            if not dry:
-                try:
-                    await _delete_pm_workorder(clid, pk, cname, s.get("asset_id"))
-                except Exception as e:  # noqa: BLE001
-                    deleted.append({"machine": label, "ok": False, "reason": str(e)[:120]})
-                    continue
-            deleted.append({"machine": label, "assignees": len(assignees)})
-        else:
-            # multi-assignee, some done -> finalize PDF with missers shown Incomplete
-            if not dry:
-                try:
-                    when = datetime.combine(tdate, time(DAILY_CLOSE_HOUR, 0), tzinfo=IST)
-                    await _file_pm_report(
-                        asset_code=s.get("asset_code") or "", asset_name=s.get("asset_name") or "",
-                        checklist=cname, doc_no="", done_by="", results=[], checklist_id=clid,
-                        location=s.get("asset_location") or "", when=when, closed=True)
-                except Exception as e:  # noqa: BLE001
-                    finalized.append({"machine": label, "ok": False, "reason": str(e)[:120]})
-                    continue
-            finalized.append({"machine": label})
+        # Any incomplete daily PM — single-assignee or multi-assignee — is finalized as an
+        # 'Incomplete' OneDrive PDF: each checkpoint not done by the 7 PM close reads
+        # 'Incomplete' with the person it was assigned to, completed checks are kept. The day
+        # is NOT deleted, so OneDrive matches the board/Monitor (Incomplete, never Pending).
+        if not dry:
+            try:
+                when = datetime.combine(tdate, time(DAILY_CLOSE_HOUR, 0), tzinfo=IST)
+                await _file_pm_report(
+                    asset_code=s.get("asset_code") or "", asset_name=s.get("asset_name") or "",
+                    checklist=cname, doc_no="", done_by="", results=[], checklist_id=clid,
+                    location=s.get("asset_location") or "", when=when, closed=True)
+            except Exception as e:  # noqa: BLE001
+                finalized.append({"machine": label, "ok": False, "reason": str(e)[:120]})
+                continue
+        finalized.append({"machine": label, "assignees": len(assignees)})
     return _json({"date": pk, "dry": bool(dry), "already_complete": complete,
-                  "deleted_single_or_empty": deleted,
-                  "finalized_multi_incomplete": finalized})
+                  "finalized_incomplete": finalized})
 
 
 async def _weekly_incomplete_data(days: int) -> dict:
