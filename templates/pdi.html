@@ -51,7 +51,7 @@
     <div id="pdi_wil_actions" style="display:none;margin-top:8px">
       <input type="hidden" id="pdi_wil_rows" value="36">
       <button type="button" id="pdi_wil_rowbtn" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilRows()">+ Add rows (37–80)</button>
-      <a href="#" id="pdi_wil_view" target="_blank" class="btn btn-ghost" style="font-size:13px">View WIL report</a>
+      <button type="button" id="pdi_wil_view" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilView()">View WIL report</button>
       <span class="sub" id="pdi_wil_rowmsg" style="margin-left:8px">Showing readings 1–36. Saved to OneDrive “WIL PRE-DELIVERY INSPECTION REPORT FOLDER” on submit.</span>
     </div>
   </div>
@@ -129,8 +129,20 @@ async function pdiNextNumber(){try{var r=await fetch('/pdi/next-number',{cache:'
 function pdiWilToggle(){
   var on=document.getElementById('pdi_wil').checked;
   var box=document.getElementById('pdi_wil_actions');box.style.display=on?'':'none';
-  if(on){var rno=v('pdi_report_no');
-    document.getElementById('pdi_wil_view').href=rno?('/pdi/wil-pdf?report_no='+encodeURIComponent(rno)):'#';}
+}
+async function pdiWilView(){
+  var items=collectItems();
+  if(!items.length){toast('err','Add at least one item row first');return;}
+  var payload={report_no:v('pdi_report_no'),report_date:v('pdi_date'),customer:v('pdi_customer'),
+    items:items,inspected_by:v('pdi_inspected'),wheels_india:true,
+    wil_rows:parseInt(document.getElementById('pdi_wil_rows').value||'36',10)};
+  var b=document.getElementById('pdi_wil_view');b.disabled=true;var lbl=b.textContent;b.textContent='Opening…';
+  try{
+    var r=await fetch('/pdi/wil-preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    if(!r.ok)throw new Error('preview failed');
+    var blob=await r.blob();var url=URL.createObjectURL(blob);window.open(url,'_blank');
+    setTimeout(function(){URL.revokeObjectURL(url);},60000);
+  }catch(e){toast('err','Couldn’t open WIL report');}finally{b.disabled=false;b.textContent=lbl;}
 }
 function pdiWilRowsSync(){
   var full=document.getElementById('pdi_wil_rows').value==='80';

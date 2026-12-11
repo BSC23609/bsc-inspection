@@ -370,6 +370,20 @@ def _rep(body: PdiIn):
             "approved_by": body.approved_by or ""}
 
 
+@router.post("/wil-preview")
+async def pdi_wil_preview(body: PdiIn, emp: dict = Depends(require_employee)):
+    """Build the WIL-format report straight from the form (no save needed), so the
+    'View WIL report' button works before the report is submitted."""
+    rep = _rep(body)
+    rep["wheels_india"] = bool(body.wheels_india)
+    rep["wil_rows"] = 80 if int(body.wil_rows or 36) >= 80 else 36
+    pdf = build_wil_pdi_pdf(rep)
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in (rep["report_no"] or "WIL")) or "WIL"
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="{safe}_WIL.pdf"',
+                             "Cache-Control": "no-store"})
+
+
 @router.post("/submit")
 async def pdi_submit(body: PdiIn, emp: dict = Depends(require_employee)):
     await ensure_table()
