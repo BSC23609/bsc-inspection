@@ -458,6 +458,30 @@ async def worksheet_used_values(token: str, item_id: str, sheet: str):
     return top, (j.get("values") or [])
 
 
+async def update_range(token: str, item_id: str, sheet: str, address: str, values_2d: list):
+    """PATCH a rectangular worksheet range (address like 'B2:B1200') with a 2-D values array.
+    Values only — it does not alter column widths, formats or the table definition."""
+    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
+           f"/worksheets('{sheet}')/range(address='{address}')")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=120) as c:
+        r = await c.patch(url, headers=headers, json={"values": values_2d})
+    if r.status_code >= 300:
+        raise RuntimeError(f"range patch {address} failed ({r.status_code}): {r.text[:200]}")
+
+
+async def autofit_columns(token: str, item_id: str, sheet: str):
+    """Auto-fit every column on a worksheet's used range so no cell shows '#####' (too narrow).
+    Formatting only — it changes no value and leaves the table definition untouched."""
+    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
+           f"/worksheets('{sheet}')/usedRange/format/autofitColumns")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=120) as c:
+        r = await c.post(url, headers=headers, json={})
+    if r.status_code >= 300:
+        raise RuntimeError(f"autofit failed ({r.status_code}): {r.text[:200]}")
+
+
 async def delete_table_row(token: str, item_id: str, table: str, index: int) -> bool:
     """Delete one table row by 0-based body index (shifts rows below it up)."""
     url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"

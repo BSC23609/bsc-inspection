@@ -126,7 +126,7 @@ def quality_row(data: dict, file_name: str) -> list:
             mp_by_key[p["key"]] = p
 
     row = [
-        file_name, _s(data.get("timestamp")), _s(data.get("customer_name")),
+        file_name, _clean_ts(data.get("timestamp")), _s(data.get("customer_name")),
         _s(data.get("date")), _s(data.get("time")), _s(data.get("coil_number")),
         _s(data.get("batch_number")), _s(data.get("make")), _s(data.get("coil_thickness")),
         _s(data.get("coil_grade")), _s(data.get("coil_width")), _s(data.get("coil_weight")),
@@ -163,6 +163,22 @@ def _emp_name(emp: dict) -> str:
 
 def _safe(s: str, n=40) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "", str(s or ""))[:n]
+
+
+def _clean_ts(v) -> str:
+    """Turn a raw ISO timestamp (e.g. '2026-12-08T10:53:27.426Z') into a clean, readable
+    'DD-MM-YYYY HH:MM' in IST for the Quality_Log Timestamp column. Anything that is not an
+    ISO timestamp (blank, or already clean) is returned unchanged."""
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+        return dt.astimezone(IST).strftime("%d-%m-%Y %H:%M")
+    except (ValueError, TypeError):
+        return s
 
 
 async def _upload_photos(token, batch: str, photos: list) -> list:
@@ -516,6 +532,46 @@ async def q_pdf_legacy(i: int = Query(...), emp: dict = Depends(require_employee
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="CTL_Quality_{b}.pdf"',
                              "Cache-Control": "no-store"})
+
+
+@router.get("/admin/fix-log-format")
+async def q_fix_log_format(token: str = Query(default=""), dry: int = Query(default=0),
+                           emp: Optional[dict] = Depends(current_employee)):
+    """One-time tidy of Quality_Log.xlsx so it stops showing '#####' and raw ISO dates:
+      1) convert the Timestamp column (col B) from raw ISO (…T..Z) to a clean
+         'DD-MM-YYYY HH:MM' IST value;
+      2) auto-fit every column so no cell is too narrow.
+    Values/data and the append table are left intact (formatting + that one column only).
+    New rows are already written clean from now on. Admin or ?token=AGENT_TOKEN; &dry=1 previews."""
+    if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+        raise HTTPException(403, "Admins only")
+    gtok = await graph.get_token()
+    item_id = await graph.get_item_id(gtok, QUALITY_XLSX)
+    if not item_id:
+        raise HTTPException(404, "Quality_Log.xlsx not found in OneDrive")
+    anchor = await graph.table_body_anchor(gtok, item_id, QUALITY_TABLE)
+    if not anchor:
+        raise HTTPException(500, "Could not locate the QualityLog table body")
+    sheet, top, _left = anchor
+    colb = await graph.column_values(gtok, item_id, QUALITY_TABLE, 1)   # Timestamp column
+    new_vals, changed = [], 0
+    for v in colb:
+        nv = _clean_ts(v)
+        if nv != (str(v or "")):
+            changed += 1
+        new_vals.append([nv])
+    autofit = "(dry)"
+    if not dry:
+        if new_vals:
+            await graph.update_range(gtok, item_id, sheet,
+                                     f"B{top}:B{top + len(new_vals) - 1}", new_vals)
+        try:
+            await graph.autofit_columns(gtok, item_id, sheet)
+            autofit = "done"
+        except Exception as e:  # noqa: BLE001
+            autofit = f"skipped ({str(e)[:120]})"
+    return JSONResponse({"ok": True, "dry": bool(dry), "sheet": sheet, "rows": len(colb),
+                         "timestamp_cells_cleaned": changed, "autofit": autofit})
 
 
 @router.get("/admin/backfill-log")
