@@ -43,6 +43,16 @@
     <div class="field"><label>Overall Date</label><input type="date" id="pdi_date"></div>
     <div class="field"><label>Customer (optional)</label><input id="pdi_customer" placeholder="Customer"></div>
   </div>
+  <div class="field" style="margin:2px 0 12px">
+    <label style="display:flex;align-items:center;gap:9px;cursor:pointer;font-weight:600">
+      <input type="checkbox" id="pdi_wil" onchange="pdiWilToggle()" style="width:17px;height:17px;cursor:pointer">
+      Wheels India — generate WIL Pre-Delivery Inspection Report
+    </label>
+    <div id="pdi_wil_actions" style="display:none;margin-top:8px">
+      <a href="#" id="pdi_wil_view" target="_blank" class="btn btn-ghost" style="font-size:13px">View WIL report</a>
+      <span class="sub" style="margin-left:8px">Saved to OneDrive “WIL PRE-DELIVERY INSPECTION REPORT FOLDER” on submit.</span>
+    </div>
+  </div>
   <div id="pdi_items"></div>
   <button class="btn btn-ghost" type="button" onclick="pdiAddItem()" style="margin-bottom:14px">+ Add item row</button>
   <div class="field" style="max-width:360px"><label>Inspected By</label>
@@ -114,12 +124,19 @@ function collectItems(){var out=[];document.querySelectorAll('#pdi_items > div')
   return out;}
 
 async function pdiNextNumber(){try{var r=await fetch('/pdi/next-number',{cache:'no-store'});if(r.ok){var d=await r.json();document.getElementById('pdi_report_no').value=d.report_no;}}catch(e){}}
+function pdiWilToggle(){
+  var on=document.getElementById('pdi_wil').checked;
+  var box=document.getElementById('pdi_wil_actions');box.style.display=on?'':'none';
+  if(on){var rno=v('pdi_report_no');
+    document.getElementById('pdi_wil_view').href=rno?('/pdi/wil-pdf?report_no='+encodeURIComponent(rno)):'#';}
+}
 async function pdiReset(scroll){
   document.getElementById('pdi_edit').value='';
   document.getElementById('pdi_form_title').textContent='New PDI report';
   document.getElementById('pdi_save').textContent='Submit PDI report';
   document.getElementById('pdi_cancel').style.display='none';
   document.getElementById('pdi_customer').value='';document.getElementById('pdi_inspected').value='';
+  document.getElementById('pdi_wil').checked=false;pdiWilToggle();
   document.querySelectorAll('#pdi_insp .pill.on').forEach(function(p){p.classList.remove('on');});
   document.getElementById('pdi_items').innerHTML='';pdiCount=0;pdiAddItem();
   (function(){var _pd=document.getElementById('pdi_date');_pd.value=today();_pd.max=today();})();
@@ -148,7 +165,9 @@ function pdiRender(){
   var body=rows.map(function(x){
     return'<tr><td>'+g(x.report_no)+'</td><td>'+g(String(x.report_date||'').slice(0,10))+'</td><td>'+g(x.customer)+'</td>'
       +'<td class="c">'+g(x.item_count)+'</td><td class="c">'+g(x.inspected_by)+'</td><td class="c">'+g(x.created_by)+'</td>'
-      +'<td class="c"><a href="/pdi/pdf?report_no='+encodeURIComponent(x.report_no||'')+'" target="_blank" class="ic-edit">PDF</a> <a href="#" onclick="pdiEdit(\''+encodeURIComponent(x.report_no||'')+'\');return false" class="ic-edit">Edit</a><br><a href="#" onclick="pdiDel(\''+encodeURIComponent(x.report_no||'')+'\');return false" class="ic-del">Del</a></td></tr>';
+      +'<td class="c"><a href="/pdi/pdf?report_no='+encodeURIComponent(x.report_no||'')+'" target="_blank" class="ic-edit">PDF</a>'
+      +(x.wheels_india?(' <a href="/pdi/wil-pdf?report_no='+encodeURIComponent(x.report_no||'')+'" target="_blank" class="ic-edit">WIL</a>'):'')
+      +' <a href="#" onclick="pdiEdit(\''+encodeURIComponent(x.report_no||'')+'\');return false" class="ic-edit">Edit</a><br><a href="#" onclick="pdiDel(\''+encodeURIComponent(x.report_no||'')+'\');return false" class="ic-del">Del</a></td></tr>';
   }).join('');
   host.innerHTML='<table class="dgrid">'+cg+'<thead>'+hd+'</thead><tbody>'+body+'</tbody></table>';
 }
@@ -161,6 +180,7 @@ async function pdiEdit(rno){
   document.getElementById('pdi_date').value=String(d.report_date||'').slice(0,10)||today();
   document.getElementById('pdi_customer').value=d.customer||'';
   document.getElementById('pdi_inspected').value=d.inspected_by||'';
+  document.getElementById('pdi_wil').checked=!!d.wheels_india;pdiWilToggle();
   document.querySelectorAll('#pdi_insp .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-v')===d.inspected_by);});
   document.getElementById('pdi_items').innerHTML='';pdiCount=0;
   (d.items||[]).forEach(function(it){pdiAddItem(it);});
@@ -174,7 +194,7 @@ async function pdiSubmit(){
   var items=collectItems();
   if(!items.length){toast('err','Add at least one item row');return;}
   if(!v('pdi_report_no')){await pdiNextNumber();}          // try to fill it; server assigns if still blank
-  var payload={report_no:v('pdi_report_no'),report_date:v('pdi_date'),customer:v('pdi_customer'),items:items,inspected_by:v('pdi_inspected')};
+  var payload={report_no:v('pdi_report_no'),report_date:v('pdi_date'),customer:v('pdi_customer'),items:items,inspected_by:v('pdi_inspected'),wheels_india:document.getElementById('pdi_wil').checked};
   var _td=today();
   if(payload.report_date&&payload.report_date>_td){toast('err','Report date cannot be in the future — select today or a past date');return;}
   for(var _i=0;_i<items.length;_i++){if(items[_i]&&items[_i].date&&items[_i].date>_td){toast('err','Item '+(_i+1)+' date cannot be in the future — select today or a past date');return;}}

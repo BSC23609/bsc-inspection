@@ -18,6 +18,8 @@ MUT = colors.HexColor("#6b7280")
 
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _LOGO = os.path.join(_BASE, "static", "bsc-logo.png")
+_WIL_MARK = os.path.join(_BASE, "static", "wil-mark.png")   # Wheels India emblem (no text)
+_BSC_MARK = os.path.join(_BASE, "static", "bsc-mark.png")   # bsc emblem (no text)
 
 
 def _num(v):
@@ -1042,5 +1044,191 @@ def build_complaint_pdf(rep: dict) -> bytes:
     story.append(Spacer(1, 4))
     story.append(Paragraph(f"Bharat Steel (Chennai) Pvt. Ltd. &nbsp;·&nbsp; Filed by {_fmt(rep.get('created_by')) or '-'} &nbsp;·&nbsp; Generated {gen}",
                            ParagraphStyle("g", fontName="Helvetica", fontSize=7.5, textColor=MUT, alignment=2)))
+    doc.build(story)
+    return buf.getvalue()
+
+
+# ----------------------------------------------------------------------------
+# WIL PRE-DELIVERY INSPECTION REPORT  (Wheels India format, landscape, 1 page)
+# Readings 1..80 across 12-per-row blocks; each PDI item fills one reading column.
+# Special-Characteristics and Instrument/Gauge columns are left blank by design.
+# ----------------------------------------------------------------------------
+_WNAVY = colors.HexColor("#0A2B66")
+_GREYH = colors.HexColor("#D9D9D9")
+_GREYL = colors.HexColor("#F2F2F2")
+
+
+def _wil_val(x):
+    return "" if x is None else str(x).strip()
+
+
+def build_wil_pdi_pdf(rep: dict) -> bytes:
+    """One-page landscape WIL Pre-Delivery Inspection Report filled from a PDI record.
+    Each item's observed Thickness/Width/Length becomes one reading column (1..80)."""
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4),
+                            leftMargin=14, rightMargin=14, topMargin=9, bottomMargin=9)
+    W = doc.width
+    items = rep.get("items") or []
+
+    def P(txt, sz=6.5, bold=False, color=colors.black, align=1, lead=None):
+        return Paragraph(str(txt), ParagraphStyle(
+            "p", fontName="Helvetica-Bold" if bold else "Helvetica",
+            fontSize=sz, textColor=color, alignment=align, leading=lead or (sz + 1)))
+
+    story = []
+
+    # ---- header: WIL mark | BSC mark | title | doc box ----
+    wil_img = Image(_WIL_MARK, width=14 * mm, height=12 * mm, kind="proportional") if os.path.exists(_WIL_MARK) else ""
+    bsc_img = Image(_BSC_MARK, width=14 * mm, height=11 * mm, kind="proportional") if os.path.exists(_BSC_MARK) else ""
+    docbox = P("F/QAD/PD/001<br/>REV'0<br/>JAN'2026", 8, True, _WNAVY, 1, 11)
+    title = P("WIL PRE-DELIVERY INSPECTION REPORT", 15, True, _WNAVY, 1, 18)
+    head = Table([[wil_img, bsc_img, title, docbox]],
+                 colWidths=[W * 0.13, W * 0.11, W * 0.57, W * 0.19], rowHeights=[30])
+    head.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 0.7, colors.black),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (-1, -1), "CENTER")]))
+    story.append(head)
+
+    # ---- info band ----
+    ival = lambda x: P(_wil_val(x), 7.5, True, _WNAVY, 0)
+    lab = lambda t: P(t, 7, True, colors.black, 0)
+    date_s = str(rep.get("report_date") or "")[:10]
+    it0 = items[0] if items else {}
+    so = _wil_val(it0.get("so")); slip = _wil_val(it0.get("slip")); make = _wil_val(it0.get("make"))
+    qty = sum((_num(i.get("qty")) or 0) for i in items)
+    info = [
+        [lab("Supplier Name :"), ival("M/S BHARAT STEEL"), lab("Coil Size / Parent Material :"), ival(make),
+         lab("Operation :"), ival("SHEARING / DECOILING")],
+        [lab("Vendor Code :"), ival("119361"), lab("Inv No / Date :"), ival((slip + "  " + date_s).strip()),
+         lab("Inv Quantity :"), ival(f"{qty:g}" if qty else "")],
+        [lab("Drawing / Part No & Rev No :"), ival(so), lab("Part Name / Size :"), ival(""),
+         lab("Heat / Batch Number :"), ival("")],
+    ]
+    itab = Table(info, colWidths=[W * 0.175, W * 0.17, W * 0.175, W * 0.145, W * 0.15, W * 0.185],
+                 rowHeights=[14, 14, 14])
+    itab.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 0.7, colors.black),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 1), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3)]))
+    story.append(itab)
+
+    # ---- note ----
+    note = Table([[P("Note :  * All the dimensions are in mm unless otherwise specified.   "
+                     "** Use Customer Designated Symbols If Required.", 6.5, False, colors.black, 0)]],
+                 colWidths=[W], rowHeights=[12])
+    note.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.7, colors.black),
+                              ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
+    story.append(note)
+
+    # ---- main dimension grid ----
+    DIM = 12
+    fixed = [W * 0.028, W * 0.075, W * 0.072, W * 0.066, W * 0.075]
+    rightw = [W * 0.072, W * 0.112]
+    dimw = (W - sum(fixed) - sum(rightw)) / DIM
+    colw = fixed + [dimw] * DIM + rightw
+    data = []
+    rowh = []
+    styles = [("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+              ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+              ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+              ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1)]
+    hdr = [P("Sl.No", 6.5, True), P("Description", 6.5, True), P("Specification", 6.5, True),
+           P("Special<br/>Characteristics", 5.6, True), P("Instrument /<br/>Gauge", 5.6, True),
+           P("Actual Dimensions", 8, True)] + [""] * (DIM - 1) + [P("Results<br/>(OK / Not OK)", 5.6, True),
+                                                                   P("Remarks", 6.5, True)]
+    data.append(hdr); rowh.append(17)
+    styles += [("SPAN", (5, 0), (5 + DIM - 1, 0)), ("BACKGROUND", (0, 0), (-1, 0), _GREYH)]
+
+    sp0 = (it0.get("spec") or {}) if isinstance(it0.get("spec"), dict) else {}
+    spec_map = {"Thickness": sp0.get("th"), "width": sp0.get("wd"), "length": sp0.get("len")}
+
+    def reading(idx, key):
+        if 0 <= idx < len(items):
+            ob = items[idx].get("obs") or {}
+            return _wil_val(ob.get(key))
+        return ""
+
+    for start in range(1, 81, DIM):
+        rr = len(data)
+        nums = [""] * 5 + [P(str(start + j), 6.5, True) if (start + j) <= 80 else "" for j in range(DIM)] + ["", ""]
+        data.append(nums); rowh.append(11)
+        styles.append(("BACKGROUND", (0, rr), (-1, rr), _GREYL))
+        for sl, desc, okey in (("1", "Thickness", "th"), ("2", "width", "wd"), ("3", "length", "len")):
+            row = [P(sl, 6.5), P(desc, 6.5, align=0), P(_wil_val(spec_map.get(desc)), 6.5, align=0), "", ""]
+            for j in range(DIM):
+                n = start + j
+                row.append(P(reading(n - 1, okey), 6) if n <= 80 else "")
+            row += ["", ""]
+            data.append(row); rowh.append(11)
+
+    grid = Table(data, colWidths=colw, rowHeights=rowh, repeatRows=1)
+    grid.setStyle(TableStyle(styles))
+    story.append(grid)
+
+    # ---- visual inspection row with real check boxes ----
+    insp = _wil_val(rep.get("inspected_by"))
+    vcells = [P("Visual Inspection :", 7.5, True, colors.black, 0), P("OK", 7.5, True, colors.black, 1), "",
+              P("NOT OK", 7.5, True, colors.black, 1), "",
+              P("Visual defect if any :", 7.5, False, colors.black, 0),
+              P("ACCEPTED", 7.5, True, colors.black, 1), "",
+              P("REJECTED", 7.5, True, colors.black, 1), "",
+              P("DEVIATION PERMIT", 7, True, colors.black, 1), ""]
+    vw = [0.115, 0.03, 0.022, 0.05, 0.022, 0.205, 0.075, 0.022, 0.075, 0.022, 0.12, 0.022]
+    vwid = [W * (x / sum(vw)) for x in vw]
+    vis = Table([vcells], colWidths=vwid, rowHeights=[18])
+    boxcols = [2, 4, 7, 9, 11]
+    vstyle = [("BOX", (0, 0), (-1, 0), 0.7, colors.black),
+              ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+              ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+              ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]
+    for bc in boxcols:
+        vstyle += [("BOX", (bc, 0), (bc, 0), 0.7, colors.black),
+                   ("LEFTPADDING", (bc, 0), (bc, 0), 5), ("RIGHTPADDING", (bc, 0), (bc, 0), 5),
+                   ("TOPPADDING", (bc, 0), (bc, 0), 4), ("BOTTOMPADDING", (bc, 0), (bc, 0), 4)]
+    vis.setStyle(TableStyle(vstyle))
+    story.append(vis)
+
+    # ---- bottom: Supplier QA | Sampling AQL | Wheels India QA ----
+    def qa(title, rows):
+        t = Table([[P(a, 8, True, colors.black, 0), P(b, 8, True, _WNAVY, 0)] for a, b in rows],
+                  colWidths=[W * 0.08, W * 0.14], rowHeights=[15] * len(rows))
+        t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+                               ("BACKGROUND", (0, 0), (0, -1), _GREYL),
+                               ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                               ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                               ("LEFTPADDING", (0, 0), (-1, -1), 3)]))
+        wrap = Table([[P(title, 9, True, colors.black, 1)], [t]], colWidths=[W * 0.22])
+        wrap.setStyle(TableStyle([("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                                  ("ALIGN", (0, 0), (-1, -1), "CENTER"), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        return wrap
+
+    sup = qa("SUPPLIER QA", [("Name :", insp), ("Sign :", ""), ("Date :", "")])
+    wil = qa("WHEELS INDIA LIMITED QA", [("Name :", ""), ("Sign :", ""), ("Date :", ""), ("GRN No. :", "")])
+    aql_rows = [["LOT SIZE", "SHEET / PLATE", "SECTION &\nBOUGHT OUT", "AQL"],
+                ["2 to 25", "3", "3", "0.01%"], ["26 to 50", "5", "3", "0.01%"],
+                ["51 to 90", "5", "5", "0.01%"], ["91 to 150", "8", "5", "0.01%"],
+                ["151 to 280", "13", "8", "0.01%"], ["281 to 500", "20", "8", "0.01%"],
+                ["501 to 1200", "32", "13", "0.01%"], ["1201 to 3200", "50", "13", "0.01%"],
+                ["3201 to 10000", "80", "20", "0.01%"]]
+    aql_data = [[P("SAMPLING PLAN WITH AQL", 8.5, True, colors.black, 1)] + [""] * 3]
+    for ri, row in enumerate(aql_rows):
+        aql_data.append([P(c.replace("\n", "<br/>"), 6.3, ri == 0, colors.black, 1) for c in row])
+    aqw = W * 0.40
+    aql = Table(aql_data, colWidths=[aqw * 0.30, aqw * 0.26, aqw * 0.26, aqw * 0.18],
+                rowHeights=[14] + [11] * len(aql_rows))
+    aql.setStyle(TableStyle([("GRID", (0, 1), (-1, -1), 0.5, colors.black),
+                             ("SPAN", (0, 0), (-1, 0)),
+                             ("BACKGROUND", (0, 1), (-1, 1), _GREYH),
+                             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                             ("TOPPADDING", (0, 0), (-1, -1), 0.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 0.5)]))
+    bottom = Table([[sup, aql, wil]], colWidths=[W * 0.30, W * 0.40, W * 0.30])
+    bottom.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.7, colors.black),
+                                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]))
+    story.append(bottom)
+
     doc.build(story)
     return buf.getvalue()
