@@ -36,24 +36,23 @@
   <div class="kpi"><span class="ki">{{ icon('inspect',20) }}</span><div><div class="k-lab">Today</div><div class="k-val tnum" id="kpi_today">0</div></div></div>
 </div>
 
-<div class="panel"><div class="panel-head"><span class="hi">{{ icon('plus',17) }}</span><span id="pdi_form_title">New PDI report</span></div>
+<div class="panel"><div class="panel-head" style="display:flex;align-items:center;gap:8px">
+  <span class="hi">{{ icon('plus',17) }}</span><span id="pdi_form_title">New PDI report</span>
+  <label style="margin-left:auto;display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;white-space:nowrap">
+    <input type="checkbox" id="pdi_wil" onchange="pdiWilToggle()" style="width:16px;height:16px;cursor:pointer">
+    Wheels India (WIL report)
+  </label></div>
 <div class="panel-body"><div class="pdi"><input type="hidden" id="pdi_edit" value="">
   <div class="row r3">
     <div class="field"><label>Report No</label><input id="pdi_report_no" readonly placeholder="auto"></div>
     <div class="field"><label>Overall Date</label><input type="date" id="pdi_date"></div>
     <div class="field"><label>Customer (optional)</label><input id="pdi_customer" placeholder="Customer"></div>
   </div>
-  <div class="field" style="margin:2px 0 12px">
-    <label style="display:flex;align-items:center;gap:9px;cursor:pointer;font-weight:600">
-      <input type="checkbox" id="pdi_wil" onchange="pdiWilToggle()" style="width:17px;height:17px;cursor:pointer">
-      Wheels India — generate WIL Pre-Delivery Inspection Report
-    </label>
-    <div id="pdi_wil_actions" style="display:none;margin-top:8px">
-      <input type="hidden" id="pdi_wil_rows" value="36">
-      <button type="button" id="pdi_wil_rowbtn" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilRows()">+ Add rows (37–80)</button>
-      <button type="button" id="pdi_wil_view" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilView()">View WIL report</button>
-      <span class="sub" id="pdi_wil_rowmsg" style="margin-left:8px">Showing readings 1–36. Saved to OneDrive “WIL PRE-DELIVERY INSPECTION REPORT FOLDER” on submit.</span>
-    </div>
+  <div id="pdi_wil_actions" style="display:none;margin:0 0 12px;padding:9px 11px;background:#f4f9fe;border:1px solid var(--line);border-radius:9px">
+    <input type="hidden" id="pdi_wil_rows" value="36">
+    <button type="button" id="pdi_wil_rowbtn" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilRows()">+ Add rows (37–80)</button>
+    <button type="button" id="pdi_wil_view" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilView()">View WIL report</button>
+    <span class="sub" id="pdi_wil_rowmsg" style="margin-left:8px">Showing readings 1–36. Saved to OneDrive “WIL PRE-DELIVERY INSPECTION REPORT FOLDER” on submit.</span>
   </div>
   <div id="pdi_items"></div>
   <button class="btn btn-ghost" type="button" onclick="pdiAddItem()" style="margin-bottom:14px">+ Add item row</button>
