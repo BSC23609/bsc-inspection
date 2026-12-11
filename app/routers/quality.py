@@ -537,11 +537,13 @@ async def q_pdf_legacy(i: int = Query(...), emp: dict = Depends(require_employee
 @router.get("/admin/fix-log-format")
 async def q_fix_log_format(token: str = Query(default=""), dry: int = Query(default=0),
                            emp: Optional[dict] = Depends(current_employee)):
-    """One-time tidy of Quality_Log.xlsx so it stops showing '#####' and raw ISO dates:
-      1) convert the Timestamp column (col B) from raw ISO (…T..Z) to a clean
-         'DD-MM-YYYY HH:MM' IST value;
-      2) auto-fit every column so no cell is too narrow.
-    Values/data and the append table are left intact (formatting + that one column only).
+    """Tidy + professionally format Quality_Log.xlsx (safe to re-run any time):
+      1) convert the Timestamp column (col B) from raw ISO (…T..Z) to clean 'DD-MM-YYYY HH:MM' IST;
+      2) apply a clean banded table style (TableStyleMedium2);
+      3) brand the header row navy (#0A2B66) white-bold, centred, wrapped;
+      4) freeze the header row so it stays visible when scrolling;
+      5) auto-fit every column so no cell shows '#####'.
+    Data and the append table are untouched (formatting + the one Timestamp column only).
     New rows are already written clean from now on. Admin or ?token=AGENT_TOKEN; &dry=1 previews."""
     if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
         raise HTTPException(403, "Admins only")
@@ -553,6 +555,10 @@ async def q_fix_log_format(token: str = Query(default=""), dry: int = Query(defa
     if not anchor:
         raise HTTPException(500, "Could not locate the QualityLog table body")
     sheet, top, _left = anchor
+    cols = await graph.table_columns(gtok, item_id, QUALITY_TABLE)
+    ncol = len([c for c in cols if c is not None]) or len(cols)
+    last_col = graph.col_letter(max(ncol - 1, 0))
+    hdr_row = max(top - 1, 1)                               # header row (table body starts at `top`)
     colb = await graph.column_values(gtok, item_id, QUALITY_TABLE, 1)   # Timestamp column
     new_vals, changed = [], 0
     for v in colb:
@@ -560,18 +566,29 @@ async def q_fix_log_format(token: str = Query(default=""), dry: int = Query(defa
         if nv != (str(v or "")):
             changed += 1
         new_vals.append([nv])
-    autofit = "(dry)"
+    steps = {"timestamp_cells_cleaned": changed}
     if not dry:
+        # 1) clean the Timestamp column values
         if new_vals:
             await graph.update_range(gtok, item_id, sheet,
                                      f"B{top}:B{top + len(new_vals) - 1}", new_vals)
-        try:
-            await graph.autofit_columns(gtok, item_id, sheet)
-            autofit = "done"
-        except Exception as e:  # noqa: BLE001
-            autofit = f"skipped ({str(e)[:120]})"
+        # 2) clean banded table style + 3) branded navy header (white, bold, centred, wrapped)
+        for label, coro in (
+            ("table_style", graph.set_table_style(gtok, item_id, QUALITY_TABLE, "TableStyleMedium2")),
+            ("header", graph.format_range(
+                gtok, item_id, sheet, f"A{hdr_row}:{last_col}{hdr_row}",
+                fill="#0A2B66", bold=True, font_color="#FFFFFF", font_name="Calibri",
+                font_size=11, h_align="Center", v_align="Center", wrap=True, row_height=34)),
+            ("freeze_header", graph.freeze_rows(gtok, item_id, sheet, hdr_row)),
+            ("autofit", graph.autofit_columns(gtok, item_id, sheet)),
+        ):
+            try:
+                await coro
+                steps[label] = "done"
+            except Exception as e:  # noqa: BLE001
+                steps[label] = f"skipped ({str(e)[:100]})"
     return JSONResponse({"ok": True, "dry": bool(dry), "sheet": sheet, "rows": len(colb),
-                         "timestamp_cells_cleaned": changed, "autofit": autofit})
+                         "columns": ncol, **steps})
 
 
 @router.get("/admin/backfill-log")

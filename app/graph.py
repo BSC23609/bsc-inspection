@@ -482,6 +482,57 @@ async def autofit_columns(token: str, item_id: str, sheet: str):
         raise RuntimeError(f"autofit failed ({r.status_code}): {r.text[:200]}")
 
 
+async def set_table_style(token: str, item_id: str, table: str, style: str = "TableStyleMedium2"):
+    """Apply a built-in Excel table style (banded rows + styled header). Table-native, so it
+    does not disturb the data or the append contract."""
+    url = f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook/tables/{table}"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.patch(url, headers=headers, json={"style": style})
+    if r.status_code >= 300:
+        raise RuntimeError(f"table style failed ({r.status_code}): {r.text[:200]}")
+
+
+async def freeze_rows(token: str, item_id: str, sheet: str, count: int = 1):
+    """Freeze the top `count` rows of a worksheet so the header stays visible when scrolling."""
+    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
+           f"/worksheets('{sheet}')/freezePanes/freezeRows")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.post(url, headers=headers, json={"count": count})
+    if r.status_code >= 300:
+        raise RuntimeError(f"freeze rows failed ({r.status_code}): {r.text[:200]}")
+
+
+async def format_range(token: str, item_id: str, sheet: str, address: str, *,
+                       fill: str = None, bold: bool = None, font_color: str = None,
+                       font_name: str = None, font_size: float = None,
+                       h_align: str = None, v_align: str = None, wrap: bool = None,
+                       row_height: float = None):
+    """Set fill / font / alignment / row-height on a worksheet range (e.g. 'A1:KD1'). Each
+    aspect is a small PATCH; only the ones passed are changed. Formatting only — no values."""
+    base = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
+            f"/worksheets('{sheet}')/range(address='{address}')")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=90) as c:
+        if fill:
+            await c.patch(f"{base}/format/fill", headers=headers, json={"color": fill})
+        font = {}
+        if bold is not None: font["bold"] = bold
+        if font_color: font["color"] = font_color
+        if font_name: font["name"] = font_name
+        if font_size: font["size"] = font_size
+        if font:
+            await c.patch(f"{base}/format/font", headers=headers, json=font)
+        fmt = {}
+        if h_align: fmt["horizontalAlignment"] = h_align
+        if v_align: fmt["verticalAlignment"] = v_align
+        if wrap is not None: fmt["wrapText"] = wrap
+        if row_height is not None: fmt["rowHeight"] = row_height
+        if fmt:
+            await c.patch(f"{base}/format", headers=headers, json=fmt)
+
+
 async def delete_table_row(token: str, item_id: str, table: str, index: int) -> bool:
     """Delete one table row by 0-based body index (shifts rows below it up)."""
     url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
