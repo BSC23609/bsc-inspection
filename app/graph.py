@@ -494,14 +494,33 @@ async def set_table_style(token: str, item_id: str, table: str, style: str = "Ta
 
 
 async def freeze_rows(token: str, item_id: str, sheet: str, count: int = 1):
-    """Freeze the top `count` rows of a worksheet so the header stays visible when scrolling."""
-    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
-           f"/worksheets('{sheet}')/freezePanes/freezeRows")
+    """Freeze the top `count` rows of a worksheet so the header stays visible when scrolling.
+    Graph's freezePanes action is picky about how the worksheet is addressed, so try the
+    name-path, quoted-name, and worksheet-id forms in turn."""
+    base = f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
+    candidates = [
+        f"{base}/worksheets/{quote(sheet)}/freezePanes/freezeRows",
+        f"{base}/worksheets('{sheet}')/freezePanes/freezeRows",
+    ]
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(timeout=60) as c:
-        r = await c.post(url, headers=headers, json={"count": count})
-    if r.status_code >= 300:
-        raise RuntimeError(f"freeze rows failed ({r.status_code}): {r.text[:200]}")
+        # resolve the worksheet id as a third, most-reliable candidate
+        try:
+            wr = await c.get(f"{base}/worksheets('{sheet}')?$select=id",
+                             headers={"Authorization": f"Bearer {token}"})
+            if wr.status_code == 200:
+                wid = wr.json().get("id")
+                if wid:
+                    candidates.append(f"{base}/worksheets/{quote(wid)}/freezePanes/freezeRows")
+        except Exception:
+            pass
+        last = ""
+        for url in candidates:
+            r = await c.post(url, headers=headers, json={"count": count})
+            if r.status_code < 300:
+                return
+            last = f"{r.status_code}: {r.text[:160]}"
+    raise RuntimeError(f"freeze rows failed ({last})")
 
 
 async def format_range(token: str, item_id: str, sheet: str, address: str, *,
