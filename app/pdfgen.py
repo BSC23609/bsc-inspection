@@ -1151,16 +1151,22 @@ def build_wil_pdi_pdf(rep: dict) -> bytes:
             return _wil_val(ob.get(key))
         return ""
 
-    for start in range(1, 81, DIM):
+    # Default to 3 blocks (readings 1..36). "Add rows" extends to the full 80.
+    try:
+        nmax = int(rep.get("wil_rows") or 36)
+    except (TypeError, ValueError):
+        nmax = 36
+    nmax = 80 if nmax >= 80 else 36          # only two states: 36 or 80
+    for start in range(1, nmax + 1, DIM):
         rr = len(data)
-        nums = [""] * 5 + [P(str(start + j), 6.5, True) if (start + j) <= 80 else "" for j in range(DIM)] + ["", ""]
+        nums = [""] * 5 + [P(str(start + j), 6.5, True) if (start + j) <= nmax else "" for j in range(DIM)] + ["", ""]
         data.append(nums); rowh.append(11)
         styles.append(("BACKGROUND", (0, rr), (-1, rr), _GREYL))
         for sl, desc, okey in (("1", "Thickness", "th"), ("2", "width", "wd"), ("3", "length", "len")):
             row = [P(sl, 6.5), P(desc, 6.5, align=0), P(_wil_val(spec_map.get(desc)), 6.5, align=0), "", ""]
             for j in range(DIM):
                 n = start + j
-                row.append(P(reading(n - 1, okey), 6) if n <= 80 else "")
+                row.append(P(reading(n - 1, okey), 6) if n <= nmax else "")
             row += ["", ""]
             data.append(row); rowh.append(11)
 

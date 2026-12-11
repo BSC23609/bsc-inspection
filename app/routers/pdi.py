@@ -225,7 +225,8 @@ async def ensure_table():
             id SERIAL PRIMARY KEY, report_no TEXT UNIQUE, report_date DATE, customer TEXT,
             items JSONB, inspected_by TEXT, reviewed_by TEXT, approved_by TEXT,
             pdf_path TEXT, created_by TEXT, created_at TIMESTAMPTZ DEFAULT now(),
-            updated_at TIMESTAMPTZ, wheels_india BOOLEAN DEFAULT FALSE, wil_pdf_path TEXT)
+            updated_at TIMESTAMPTZ, wheels_india BOOLEAN DEFAULT FALSE, wil_pdf_path TEXT,
+            wil_rows INTEGER DEFAULT 36)
     """)
     # Self-heal: older copies of this table may be missing newer columns, which
     # makes the ON CONFLICT ... DO UPDATE (e.g. updated_at=now()) fail. Add any gaps.
@@ -233,7 +234,8 @@ async def ensure_table():
                      ("inspected_by", "TEXT"), ("reviewed_by", "TEXT"), ("approved_by", "TEXT"),
                      ("pdf_path", "TEXT"), ("created_by", "TEXT"),
                      ("created_at", "TIMESTAMPTZ"), ("updated_at", "TIMESTAMPTZ"),
-                     ("wheels_india", "BOOLEAN DEFAULT FALSE"), ("wil_pdf_path", "TEXT")):
+                     ("wheels_india", "BOOLEAN DEFAULT FALSE"), ("wil_pdf_path", "TEXT"),
+                     ("wil_rows", "INTEGER DEFAULT 36")):
         try:
             await db.execute(f"ALTER TABLE pdi_reports ADD COLUMN IF NOT EXISTS {col} {typ}")
         except Exception as e:
@@ -292,7 +294,7 @@ async def od_sync(rno: str, dedupe: bool = False, pdf: bool = True) -> dict:
            "customer": d.get("customer") or "", "items": odsync.as_obj(d.get("items"), []) or [],
            "inspected_by": d.get("inspected_by") or "", "reviewed_by": d.get("reviewed_by") or "",
            "approved_by": d.get("approved_by") or "", "created_by": d.get("created_by") or "",
-           "wheels_india": bool(d.get("wheels_india")),
+           "wheels_india": bool(d.get("wheels_india")), "wil_rows": int(d.get("wil_rows") or 36),
            "created_at": ca.astimezone(IST).strftime("%d-%b-%Y %H:%M") if ca else ""}
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in rno)
     dfold = odsync.date_folder(d.get("report_date") or ca)
@@ -325,6 +327,7 @@ class PdiIn(BaseModel):
     reviewed_by: Optional[str] = ""
     approved_by: Optional[str] = ""
     wheels_india: Optional[bool] = False
+    wil_rows: Optional[int] = 36
 
 
 @router.get("/list")
@@ -356,7 +359,7 @@ async def pdi_record(report_no: str = Query(...), emp: dict = Depends(require_em
     return JSONResponse(jsonable_encoder({
         "report_no": d["report_no"], "report_date": d.get("report_date"),
         "customer": d.get("customer"), "inspected_by": d.get("inspected_by"),
-        "wheels_india": bool(d.get("wheels_india")),
+        "wheels_india": bool(d.get("wheels_india")), "wil_rows": int(d.get("wil_rows") or 36),
         "items": items or []}), headers={"Cache-Control": "no-store"})
 
 
@@ -392,14 +395,14 @@ async def pdi_submit(body: PdiIn, emp: dict = Depends(require_employee)):
     try:
         await db.execute(
             "INSERT INTO pdi_reports (report_no,report_date,customer,items,inspected_by,reviewed_by,"
-            "approved_by,created_by,wheels_india) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) "
+            "approved_by,created_by,wheels_india,wil_rows) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) "
             "ON CONFLICT (report_no) DO UPDATE SET report_date=EXCLUDED.report_date,"
             "customer=EXCLUDED.customer,items=EXCLUDED.items,inspected_by=EXCLUDED.inspected_by,"
             "reviewed_by=EXCLUDED.reviewed_by,approved_by=EXCLUDED.approved_by,"
-            "wheels_india=EXCLUDED.wheels_india,updated_at=now()",
+            "wheels_india=EXCLUDED.wheels_india,wil_rows=EXCLUDED.wil_rows,updated_at=now()",
             rno, rdate, body.customer or "", (body.items or []),
             body.inspected_by or "", body.reviewed_by or "", body.approved_by or "", by,
-            bool(body.wheels_india))
+            bool(body.wheels_india), (80 if int(body.wil_rows or 36) >= 80 else 36))
     except Exception as e:
         print("[pdi-submit]", repr(e))
         raise HTTPException(500, f"Save failed: {e}")
@@ -459,7 +462,8 @@ async def pdi_wil_pdf(report_no: str = Query(...), emp: dict = Depends(require_e
             items = []
     rep = {"report_no": d["report_no"], "report_date": str(d.get("report_date") or ""),
            "customer": d.get("customer") or "", "items": items or [],
-           "inspected_by": d.get("inspected_by") or "", "wheels_india": bool(d.get("wheels_india"))}
+           "inspected_by": d.get("inspected_by") or "", "wheels_india": bool(d.get("wheels_india")),
+           "wil_rows": int(d.get("wil_rows") or 36)}
     pdf = build_wil_pdi_pdf(rep)
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(report_no))
     return Response(pdf, media_type="application/pdf",
