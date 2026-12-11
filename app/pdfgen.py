@@ -1100,7 +1100,7 @@ def build_wil_pdi_pdf(rep: dict) -> bytes:
     info = [
         [lab("Supplier Name :"), ival("M/S BHARAT STEEL"), lab("Coil Size / Parent Material :"), ival(make),
          lab("Operation :"), ival("SHEARING / DECOILING")],
-        [lab("Vendor Code :"), ival("119361"), lab("Inv No / Date :"), ival((slip + "  " + date_s).strip()),
+        [lab("Vendor Code :"), ival("121809"), lab("Inv No / Date :"), ival((slip + "  " + date_s).strip()),
          lab("Inv Quantity :"), ival(f"{qty:g}" if qty else "")],
         [lab("Drawing / Part No & Rev No :"), ival(so), lab("Part Name / Size :"), ival(""),
          lab("Heat / Batch Number :"), ival("")],
