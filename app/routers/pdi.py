@@ -247,20 +247,26 @@ def _emp_name(emp: dict) -> str:
     return emp.get("name") or emp.get("emp_no") or ""
 
 
-async def _next_number() -> str:
+async def _next_number(wil: bool = False) -> str:
     d = datetime.now(IST)
     ddmmyy = f"{d.day:02d}{d.month:02d}{str(d.year)[-2:]}"
-    prefix = f"BSCQMS-PRD-009-{ddmmyy}-"
+    if wil:
+        # WIL reports get their own series: BSCQMS-WIL-<DDMMYY>-<NN> (NN is the 4th part).
+        prefix = f"BSCQMS-WIL-{ddmmyy}-"
+        idx = 4
+    else:
+        prefix = f"BSCQMS-PRD-009-{ddmmyy}-"
+        idx = 5
     n = await db.fetchval(
-        "SELECT COALESCE(MAX((split_part(report_no,'-',5))::int),0) FROM pdi_reports "
+        f"SELECT COALESCE(MAX((split_part(report_no,'-',{idx}))::int),0) FROM pdi_reports "
         "WHERE report_no LIKE $1", prefix + "%")
     return prefix + f"{int(n or 0) + 1:02d}"
 
 
 @router.get("/next-number")
-async def pdi_next(emp: dict = Depends(require_employee)):
+async def pdi_next(wil: int = Query(default=0), emp: dict = Depends(require_employee)):
     await ensure_table()
-    return JSONResponse({"report_no": await _next_number()}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"report_no": await _next_number(wil=bool(wil))}, headers={"Cache-Control": "no-store"})
 
 
 async def _append_csv(token, row: dict):
@@ -298,23 +304,25 @@ async def od_sync(rno: str, dedupe: bool = False, pdf: bool = True) -> dict:
            "created_at": ca.astimezone(IST).strftime("%d-%b-%Y %H:%M") if ca else ""}
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in rno)
     dfold = odsync.date_folder(d.get("report_date") or ca)
-    path = f"{ONEDRIVE_BASE}/Pre-Delivery/{dfold}/{safe}.pdf"
     token = await st.run("OneDrive sign-in", graph.get_token())
     if token:
-        if pdf:
-            await st.run("PDF report", graph.upload_file(token, path, build_pdi_pdf(rep, PDI_TOL),
-                                                         "application/pdf"))
-            if "PDF report" in st.saved:
-                await db.execute("UPDATE pdi_reports SET pdf_path=$1 WHERE report_no=$2", path, rno)
-        # Wheels India: also save the WIL-format report to its own OneDrive folder.
         if rep["wheels_india"]:
+            # WIL report is its own thing: save ONLY the WIL PDF to the WIL folder — no
+            # Pre-Delivery PDI PDF, and no PDI register/Excel entry (keeps the two separate).
             wpath = f"{WIL_FOLDER}/{dfold}/{safe}.pdf"
             await st.run("WIL PDI report", graph.upload_file(token, wpath, build_wil_pdi_pdf(rep),
                                                              "application/pdf"))
             if "WIL PDI report" in st.saved:
                 await db.execute("UPDATE pdi_reports SET wil_pdf_path=$1 WHERE report_no=$2", wpath, rno)
-        await st.run("Register CSV (PDI_Register.csv)", _append_csv(token, rep))
-        await st.run("Excel log (PDI_Log.xlsx)", _write_pdi_excel(token, rep, dedupe))
+        else:
+            path = f"{ONEDRIVE_BASE}/Pre-Delivery/{dfold}/{safe}.pdf"
+            if pdf:
+                await st.run("PDF report", graph.upload_file(token, path, build_pdi_pdf(rep, PDI_TOL),
+                                                             "application/pdf"))
+                if "PDF report" in st.saved:
+                    await db.execute("UPDATE pdi_reports SET pdf_path=$1 WHERE report_no=$2", path, rno)
+            await st.run("Register CSV (PDI_Register.csv)", _append_csv(token, rep))
+            await st.run("Excel log (PDI_Log.xlsx)", _write_pdi_excel(token, rep, dedupe))
     return await odsync.record(st)
 
 
@@ -397,7 +405,7 @@ async def pdi_submit(body: PdiIn, emp: dict = Depends(require_employee)):
     await ensure_table()
     rno = (body.report_no or "").strip()
     if not rno:                       # auto-assign if the form didn't have a number yet
-        rno = await _next_number()
+        rno = await _next_number(wil=bool(body.wheels_india))
     by = _emp_name(emp)
     try:
         rdate = date.fromisoformat(str(body.report_date)[:10]) if body.report_date else None

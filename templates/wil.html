@@ -106,7 +106,7 @@ function collectItems(){var out=[];document.querySelectorAll('#pdi_items > div')
   out.push({date:g('date'),so:g('so'),slip:g('slip'),make:g('make'),spec:{th:g('sth'),wd:g('swd'),len:g('slen')},obs:{th:g('oth'),wd:g('owd'),len:g('olen')},qty:g('qty'),wt:g('wt')});});
   return out;}
 
-async function pdiNextNumber(){try{var r=await fetch('/pdi/next-number',{cache:'no-store'});if(r.ok){var d=await r.json();document.getElementById('pdi_report_no').value=d.report_no;}}catch(e){}}
+async function pdiNextNumber(){try{var r=await fetch('/pdi/next-number?wil=1',{cache:'no-store'});if(r.ok){var d=await r.json();document.getElementById('pdi_report_no').value=d.report_no;}}catch(e){}}
 function pdiWilRowsSync(){
   var full=document.getElementById('pdi_wil_rows').value==='80';
   document.getElementById('pdi_wil_rowbtn').textContent=full?'− Show only 1–36':'+ Add rows (37–80)';
