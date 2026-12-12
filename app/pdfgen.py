@@ -1105,6 +1105,9 @@ def build_wil_pdi_pdf(rep: dict) -> bytes:
 
     make = _hv("coil_size", _wil_val(it0.get("make")))
     drawing = _hv("drawing_no", _wil_val(it0.get("so")))
+    rev = _hv("rev_no", "")
+    if str(rev).strip():
+        drawing = (str(drawing) + "   Rev " + str(rev)).strip()
     part_name = _hv("part_name", "")
     heat_no = _hv("heat_no", "")
     inv_no = _hv("inv_no", _wil_val(it0.get("slip")))

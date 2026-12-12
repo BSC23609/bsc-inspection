@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
-from .. import db, graph, odsync
+from .. import db, graph, odsync, insp_data
 from ..auth import require_employee, current_employee
 from ..config import ONEDRIVE_BASE
 from .. import config as _pcfg
@@ -387,6 +387,36 @@ def _rep(body: PdiIn):
             "customer": body.customer or "", "items": body.items or [],
             "inspected_by": body.inspected_by or "", "reviewed_by": body.reviewed_by or "",
             "approved_by": body.approved_by or ""}
+
+
+def _alnum_key(x) -> str:
+    return "".join(ch for ch in str(x or "") if ch.isalnum()).upper()
+
+
+@router.get("/wil-invoice-lookup")
+async def wil_invoice_lookup(q: str = Query(...), emp: dict = Depends(require_employee)):
+    """Fetch Invoice (dispatch) No + Date from the SAP dispatch feed for a Wheels India
+    Sales Order No or Customer PO (NumAtCard). Read-only — never writes to SAP.
+    Returns the matching deliveries, most recent first."""
+    key = _alnum_key(q)
+    if not key:
+        return JSONResponse({"matches": []}, headers={"Cache-Control": "no-store"})
+    if not insp_data.is_configured():
+        raise HTTPException(503, "SAP feed not configured")
+    try:
+        rows = await insp_data.dispatch()
+    except Exception as e:
+        raise HTTPException(502, f"SAP feed not reachable: {e}")
+    out = []
+    for r in rows:
+        if _alnum_key(r.get("SO_No")) == key or _alnum_key(r.get("NumAtCard")) == key:
+            out.append({"invoice_no": str(r.get("DispatchDoc") or ""),
+                        "invoice_date": (str(r.get("DispatchDate") or ""))[:10],
+                        "so_no": str(r.get("SO_No") or ""),
+                        "customer_po": str(r.get("NumAtCard") or ""),
+                        "customer": str(r.get("Customer") or "")})
+    out.sort(key=lambda x: x["invoice_date"], reverse=True)
+    return JSONResponse({"matches": out}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/wil-preview")

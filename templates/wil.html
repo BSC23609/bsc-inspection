@@ -37,21 +37,31 @@
 
 <div class="panel"><div class="panel-head"><span class="hi">{{ icon('plus',17) }}</span><span id="pdi_form_title">New WIL report</span></div>
 <div class="panel-body"><div class="pdi"><input type="hidden" id="pdi_edit" value="">
-  <div class="row r3">
+  <div class="row r2">
     <div class="field"><label>Report No</label><input id="pdi_report_no" readonly placeholder="auto"></div>
-    <div class="field"><label>Inv Date</label><input type="date" id="pdi_date"></div>
     <div class="field"><label>Customer</label><input id="pdi_customer" placeholder="Wheels India Limited"></div>
   </div>
 
-  <div class="wil-sec"><div class="t">REPORT HEADER DETAILS (shown at the top of the report)</div>
+  <div class="wil-sec"><div class="t">INVOICE — fetched from SAP</div>
+    <div class="row r4" style="margin-bottom:0;align-items:end">
+      <div class="field"><label>SO No / Customer PO</label><input id="w_lookup" placeholder="e.g. 400064 or 4900055054" onkeydown="if(event.key==='Enter'){event.preventDefault();pdiWilFetch();}"></div>
+      <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-ghost" style="width:100%" id="w_fetchbtn" onclick="pdiWilFetch()">Fetch from SAP</button></div>
+      <div class="field"><label>Invoice No</label><input id="w_invno" placeholder="auto"></div>
+      <div class="field"><label>Invoice Date</label><input type="date" id="pdi_date"></div>
+    </div>
+    <div class="field" id="w_pickwrap" style="display:none;margin-top:10px"><label>Choose the delivery</label>
+      <select id="w_pick" onchange="pdiWilPick()"></select></div>
+    <div class="sub" id="w_fetchmsg" style="margin-top:7px">Enter the Sales Order No or Wheels India PO and tap Fetch — the Invoice No and Date fill in automatically.</div>
+  </div>
+
+  <div class="wil-sec"><div class="t">REPORT DETAILS</div>
     <div class="row r3">
-      <div class="field"><label>Coil Size / Parent Material</label><input id="w_coil" placeholder="e.g. 2.5 x 1250"></div>
-      <div class="field"><label>Drawing / Part No &amp; Rev No</label><input id="w_draw" placeholder="e.g. 1243265 Rev 0"></div>
+      <div class="field"><label>Drawing / Part No</label><input id="w_draw" placeholder="e.g. 1243265"></div>
+      <div class="field"><label>Revision No</label><input id="w_rev" placeholder="e.g. 0"></div>
       <div class="field"><label>Part Name / Size</label><input id="w_part" placeholder="Part name / size"></div>
     </div>
-    <div class="row r3" style="margin-bottom:0">
-      <div class="field"><label>Inv No</label><input id="w_invno" placeholder="Invoice no"></div>
-      <div class="field"><label>Inv Quantity</label><input id="w_invqty" placeholder="e.g. 450"></div>
+    <div class="row r2" style="margin-bottom:0">
+      <div class="field"><label>Invoice Quantity</label><input id="w_invqty" placeholder="e.g. 450"></div>
       <div class="field"><label>Heat / Batch Number</label><input id="w_heat" placeholder="Heat / batch no"></div>
     </div>
   </div>
@@ -128,9 +138,36 @@ function collectItems(){var out=[];document.querySelectorAll('#pdi_items > div')
   function g(s){return v('pi'+id+'_'+s);}
   out.push({obs:{th:g('oth'),wd:g('owd'),len:g('olen')}});});
   return out;}
-function collectMeta(){return {coil_size:v('w_coil'),drawing_no:v('w_draw'),part_name:v('w_part'),
-  heat_no:v('w_heat'),inv_no:v('w_invno'),inv_date:v('pdi_date'),inv_qty:v('w_invqty'),
+function collectMeta(){return {drawing_no:v('w_draw'),rev_no:v('w_rev'),part_name:v('w_part'),
+  heat_no:v('w_heat'),inv_no:v('w_invno'),inv_date:v('pdi_date'),inv_qty:v('w_invqty'),so_po:v('w_lookup'),
   spec_th:v('w_spth'),spec_wd:v('w_spwd'),spec_len:v('w_splen')};}
+function pdiWilPick(){
+  var s=document.getElementById('w_pick');if(!s||!s.value)return;
+  var parts=s.value.split('||');sv('w_invno',parts[0]||'');sv('pdi_date',parts[1]||'');
+}
+async function pdiWilFetch(){
+  var q=(v('w_lookup')||'').trim();
+  var msg=document.getElementById('w_fetchmsg');
+  var pw=document.getElementById('w_pickwrap'),ps=document.getElementById('w_pick');
+  pw.style.display='none';ps.innerHTML='';
+  if(!q){toast('err','Enter the SO No or Customer PO first');return;}
+  var b=document.getElementById('w_fetchbtn');b.disabled=true;var lbl=b.textContent;b.textContent='Fetching…';
+  try{
+    var r=await fetch('/pdi/wil-invoice-lookup?q='+encodeURIComponent(q),{cache:'no-store'});
+    var d=await r.json().catch(function(){return{};});
+    if(!r.ok)throw new Error(d.detail||'lookup failed');
+    var m=d.matches||[];
+    if(!m.length){sv('w_invno','');sv('pdi_date',today());msg.textContent='No SAP delivery found for “'+q+'”. Check the SO No / PO.';return;}
+    if(m.length===1){sv('w_invno',m[0].invoice_no);sv('pdi_date',m[0].invoice_date);
+      msg.textContent='Matched SAP delivery Doc '+m[0].invoice_no+' · '+m[0].invoice_date+'.';return;}
+    // several deliveries: let the user pick the exact one
+    var cap=m.slice(0,200);
+    ps.innerHTML='<option value="">— select delivery ('+m.length+' found'+(m.length>cap.length?(', newest '+cap.length+' shown'):'')+') —</option>'
+      +cap.map(function(x){return '<option value="'+esc(x.invoice_no)+'||'+esc(x.invoice_date)+'">Doc '+esc(x.invoice_no)+' · '+esc(x.invoice_date)+'</option>';}).join('');
+    pw.style.display='';sv('w_invno','');
+    msg.textContent=m.length+' deliveries found for this SO/PO — choose the exact delivery below. (A Customer PO often repeats across many deliveries; the Sales Order No is more specific.)';
+  }catch(e){msg.textContent='Couldn’t fetch from SAP. '+((e&&e.message)||'');}finally{b.disabled=false;b.textContent=lbl;}
+}
 
 async function pdiNextNumber(){try{var r=await fetch('/pdi/next-number?wil=1',{cache:'no-store'});if(r.ok){var d=await r.json();document.getElementById('pdi_report_no').value=d.report_no;}}catch(e){}}
 function pdiWilRowsSync(){
@@ -158,7 +195,9 @@ async function pdiReset(scroll){
   document.getElementById('pdi_form_title').textContent='New WIL report';
   document.getElementById('pdi_save').textContent='Submit WIL report';
   document.getElementById('pdi_cancel').style.display='none';
-  ['pdi_customer','pdi_inspected','w_coil','w_draw','w_part','w_heat','w_invno','w_invqty','w_spth','w_spwd','w_splen'].forEach(function(id){sv(id,'');});
+  ['pdi_customer','pdi_inspected','w_lookup','w_invno','w_draw','w_rev','w_part','w_heat','w_invqty','w_spth','w_spwd','w_splen'].forEach(function(id){sv(id,'');});
+  var _fm=document.getElementById('w_fetchmsg');if(_fm)_fm.textContent='Enter the Sales Order No or Wheels India PO and tap Fetch — the Invoice No and Date fill in automatically.';
+  var _pw=document.getElementById('w_pickwrap'),_ps=document.getElementById('w_pick');if(_pw)_pw.style.display='none';if(_ps)_ps.innerHTML='';
   document.getElementById('pdi_wil_rows').value='36';pdiWilRowsSync();
   document.querySelectorAll('#pdi_insp .pill.on').forEach(function(p){p.classList.remove('on');});
   document.getElementById('pdi_items').innerHTML='';pdiCount=0;pdiAddItem();
@@ -201,7 +240,7 @@ async function pdiEdit(rno){
   document.getElementById('pdi_report_no').value=d.report_no||rno;
   document.getElementById('pdi_date').value=String(d.report_date||'').slice(0,10)||today();
   sv('pdi_customer',d.customer||'');sv('pdi_inspected',d.inspected_by||'');
-  sv('w_coil',m.coil_size);sv('w_draw',m.drawing_no);sv('w_part',m.part_name);sv('w_heat',m.heat_no);
+  sv('w_lookup',m.so_po);sv('w_draw',m.drawing_no);sv('w_rev',m.rev_no);sv('w_part',m.part_name);sv('w_heat',m.heat_no);
   sv('w_invno',m.inv_no);sv('w_invqty',m.inv_qty);sv('w_spth',m.spec_th);sv('w_spwd',m.spec_wd);sv('w_splen',m.spec_len);
   document.getElementById('pdi_wil_rows').value=(Number(d.wil_rows)>=80?'80':'36');pdiWilRowsSync();
   document.querySelectorAll('#pdi_insp .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-v')===d.inspected_by);});
