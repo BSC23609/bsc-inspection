@@ -23,6 +23,8 @@ NAV_GROUPS = [
           "href": "/shearing", "active_key": "shearing"},
          {"name": "Pre-Delivery Inspection", "icon": "truck", "desc": "PDI against each sales order.",
           "href": "/pdi", "active_key": "pdi"},
+         {"name": "WIL Pre-Delivery Inspection", "icon": "truck", "desc": "Wheels India PDI in the WIL format — its own entry and register; saves the WIL PDF to OneDrive.",
+          "href": "/wil", "active_key": "wil"},
          {"name": "Inspection Analysis", "icon": "gauge", "desc": "Quality across Inward, CTL, Shearing and PDI — supplier scorecard, defect Pareto, batch trace.",
           "href": "/analysis/inspection", "active_key": "analysis_inspection", "admin_only": True},
          {"name": "Inspection Coverage", "icon": "shield", "desc": "Cross-check SAP receipts, CTL/Shearing production and dispatches against the inspections actually done — find the gaps.",
@@ -260,6 +262,14 @@ async def pdi_page(request: Request):
     if not emp:
         return RedirectResponse("/login", status_code=303)
     return templates.TemplateResponse("pdi.html", _ctx(request, emp, "pdi", section="Pre-Delivery Inspection"))
+
+
+@router.get("/wil", response_class=HTMLResponse)
+async def wil_page(request: Request):
+    emp = await current_employee(request)
+    if not emp:
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse("wil.html", _ctx(request, emp, "wil", section="WIL Pre-Delivery Inspection"))
 
 
 @router.get("/analysis/inspection", response_class=HTMLResponse)

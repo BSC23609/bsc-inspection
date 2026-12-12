@@ -331,13 +331,21 @@ class PdiIn(BaseModel):
 
 
 @router.get("/list")
-async def pdi_list(emp: dict = Depends(require_employee)):
+async def pdi_list(wil: int = Query(default=-1), emp: dict = Depends(require_employee)):
+    """Report register. wil=1 -> only Wheels India (WIL) reports; wil=0 -> only normal PDI
+    (exclude WIL); default (-1) -> everything. This keeps the PDI page and the WIL page
+    showing separate lists while sharing one table."""
     await ensure_table()
+    where = ""
+    if wil == 1:
+        where = "WHERE wheels_india IS TRUE "
+    elif wil == 0:
+        where = "WHERE wheels_india IS NOT TRUE "
     rows = await db.fetch(
         "SELECT report_no,report_date,customer,inspected_by,created_by,created_at,pdf_path,"
         "wheels_india,"
         "CASE WHEN jsonb_typeof(items)='array' THEN jsonb_array_length(items) ELSE 0 END "
-        "AS item_count FROM pdi_reports "
+        "AS item_count FROM pdi_reports " + where +
         "ORDER BY created_at DESC LIMIT 3000")
     return JSONResponse(jsonable_encoder([dict(r) for r in rows]),
                         headers={"Cache-Control": "no-store"})
