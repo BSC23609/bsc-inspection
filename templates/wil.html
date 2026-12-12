@@ -16,20 +16,21 @@
 .pdi .pill{border:1px solid var(--line-2);background:#fff;color:var(--ink-2);border-radius:20px;padding:7px 14px;font-size:12.5px;font-weight:500;cursor:pointer;transition:all .12s}
 .pdi .pill:hover{border-color:var(--blue);color:var(--blue-ink)}
 .pdi .pill.on{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 12px -3px var(--blue)}
-.pdi-item{border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:14px;background:var(--surface-2)}
-.pdi-item .ih{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
-.pdi-item .ih b{color:var(--blue-ink);font-size:13.5px}
+.pdi-item{border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;margin-bottom:10px;background:var(--surface-2)}
+.pdi-item .ih{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.pdi-item .ih b{color:var(--blue-ink);font-size:13px}
 .pdi-item .x{background:#fdecec;border:none;border-radius:8px;width:30px;height:30px;cursor:pointer;color:#c23438;font-size:16px}
-.pdi-sub{font-size:11px;font-weight:700;color:var(--blue-ink);letter-spacing:.3px;margin:4px 0 8px}
-.pdi input.bad{background:#fdecec;border-color:#c23438}
+.pdi-sub{font-size:11px;font-weight:700;color:var(--blue-ink);letter-spacing:.3px;margin:14px 0 8px}
+.wil-sec{border:1px solid var(--line);border-radius:var(--r);padding:14px 16px;margin-bottom:14px;background:var(--surface-2)}
+.wil-sec>.t{font-size:11px;font-weight:700;color:var(--blue-ink);letter-spacing:.3px;margin-bottom:10px}
 </style>
 
 <div class="page-head"><h1>WIL Pre-Delivery Inspection</h1>
-<p>Wheels India pre-delivery inspection in the WIL format. Enter it exactly like a PDI — each item row becomes one reading column. Each report gets a number, the WIL PDF and a register entry, and is saved to the OneDrive “WIL PRE-DELIVERY INSPECTION REPORT FOLDER”.</p></div>
+<p>Wheels India pre-delivery inspection in the WIL format. Fill the report header details once, the specification once, then add one reading per measured piece. Each report gets a WIL number, the WIL PDF and a register entry, and is saved to the OneDrive “WIL PRE-DELIVERY INSPECTION REPORT FOLDER”.</p></div>
 
 <div class="kpis">
   <div class="kpi"><span class="ki">{{ icon('hash',20) }}</span><div><div class="k-lab">Reports this month</div><div class="k-val tnum" id="kpi_n">0</div></div></div>
-  <div class="kpi"><span class="ki">{{ icon('truck',20) }}</span><div><div class="k-lab">Items inspected</div><div class="k-val tnum" id="kpi_items">0</div></div></div>
+  <div class="kpi"><span class="ki">{{ icon('truck',20) }}</span><div><div class="k-lab">Readings inspected</div><div class="k-val tnum" id="kpi_items">0</div></div></div>
   <div class="kpi"><span class="ki">{{ icon('file',20) }}</span><div><div class="k-lab">Total reports</div><div class="k-val tnum" id="kpi_total">0</div></div></div>
   <div class="kpi"><span class="ki">{{ icon('inspect',20) }}</span><div><div class="k-lab">Today</div><div class="k-val tnum" id="kpi_today">0</div></div></div>
 </div>
@@ -38,17 +39,42 @@
 <div class="panel-body"><div class="pdi"><input type="hidden" id="pdi_edit" value="">
   <div class="row r3">
     <div class="field"><label>Report No</label><input id="pdi_report_no" readonly placeholder="auto"></div>
-    <div class="field"><label>Overall Date</label><input type="date" id="pdi_date"></div>
+    <div class="field"><label>Inv Date</label><input type="date" id="pdi_date"></div>
     <div class="field"><label>Customer</label><input id="pdi_customer" placeholder="Wheels India Limited"></div>
   </div>
+
+  <div class="wil-sec"><div class="t">REPORT HEADER DETAILS (shown at the top of the report)</div>
+    <div class="row r3">
+      <div class="field"><label>Coil Size / Parent Material</label><input id="w_coil" placeholder="e.g. 2.5 x 1250"></div>
+      <div class="field"><label>Drawing / Part No &amp; Rev No</label><input id="w_draw" placeholder="e.g. 1243265 Rev 0"></div>
+      <div class="field"><label>Part Name / Size</label><input id="w_part" placeholder="Part name / size"></div>
+    </div>
+    <div class="row r3" style="margin-bottom:0">
+      <div class="field"><label>Inv No</label><input id="w_invno" placeholder="Invoice no"></div>
+      <div class="field"><label>Inv Quantity</label><input id="w_invqty" placeholder="e.g. 450"></div>
+      <div class="field"><label>Heat / Batch Number</label><input id="w_heat" placeholder="Heat / batch no"></div>
+    </div>
+  </div>
+
+  <div class="wil-sec"><div class="t">SPECIFICATION (mm) — applies to every reading</div>
+    <div class="row r3" style="margin-bottom:0">
+      <div class="field"><label>Thickness</label><input id="w_spth" placeholder="Spec thickness"></div>
+      <div class="field"><label>Width</label><input id="w_spwd" placeholder="Spec width"></div>
+      <div class="field"><label>Length</label><input id="w_splen" placeholder="Spec length"></div>
+    </div>
+  </div>
+
   <div id="pdi_wil_actions" style="margin:0 0 14px;padding:10px 12px;background:#f4f9fe;border:1px solid var(--line);border-radius:9px">
     <input type="hidden" id="pdi_wil_rows" value="36">
     <button type="button" id="pdi_wil_rowbtn" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilRows()">+ Add rows (37–80)</button>
     <button type="button" id="pdi_wil_view" class="btn btn-ghost" style="font-size:13px" onclick="pdiWilView()">View WIL report</button>
     <span class="sub" id="pdi_wil_rowmsg" style="margin-left:8px">Showing readings 1–36.</span>
   </div>
+
+  <div class="pdi-sub">READINGS — OBSERVED DIMENSIONS (mm) · one reading per measured piece</div>
   <div id="pdi_items"></div>
-  <button class="btn btn-ghost" type="button" onclick="pdiAddItem()" style="margin-bottom:14px">+ Add item row (= one reading)</button>
+  <button class="btn btn-ghost" type="button" onclick="pdiAddItem()" style="margin-bottom:14px">+ Add reading</button>
+
   <div class="field" style="max-width:360px"><label>Inspected By (Supplier QA)</label>
     <div class="pills" id="pdi_insp">
       <button type="button" class="pill" data-v="Surya">Surya</button>
@@ -79,6 +105,7 @@
 <script>
 var PDI=[], pdiCount=0;
 function v(id){var e=document.getElementById(id);return e?e.value:'';}
+function sv(id,val){var e=document.getElementById(id);if(e)e.value=(val==null?'':val);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function pad(n){return('0'+n).slice(-2);}
 function curMon(){var n=new Date();return n.getFullYear()+'-'+pad(n.getMonth()+1);}
@@ -88,23 +115,22 @@ document.addEventListener('click',function(e){var b=e.target.closest?e.target.cl
   if(b){document.querySelectorAll('#pdi_insp .pill').forEach(function(p){p.classList.toggle('on',p===b);});document.getElementById('pdi_inspected').value=b.getAttribute('data-v');}});
 
 function pdiAddItem(data){
-  pdiCount++;var id=pdiCount;data=data||{};
-  var sp=data.spec||{},ob=data.obs||{};
-  function inp(sfx,val,type){return '<input id="pi'+id+'_'+sfx+'"'+(type?(' type="'+type+'"'):'')+(type==='date'?(' max="'+today()+'"'):'')+' value="'+esc(val||'')+'">';}
+  pdiCount++;var id=pdiCount;data=data||{};var ob=data.obs||{};
+  function inp(sfx,val){return '<input id="pi'+id+'_'+sfx+'" value="'+esc(val||'')+'">';}
   function fld(lab,inner){return '<div class="field"><label>'+lab+'</label>'+inner+'</div>';}
   var card=document.createElement('div');card.className='pdi-item';card.id='pi_'+id;
   card.innerHTML='<div class="ih"><b>Reading '+id+'</b><button type="button" class="x" onclick="document.getElementById(\'pi_'+id+'\').remove();pdiRenumber()">×</button></div>'
-    +'<div class="row r4">'+fld('Date',inp('date',data.date,'date'))+fld('SO / Drawing No',inp('so',data.so))+fld('Inv / Slip No',inp('slip',data.slip))+fld('Coil Size / Material',inp('make',data.make))+'</div>'
-    +'<div class="pdi-sub">SPECIFICATION (mm)</div><div class="row r3">'+fld('Thickness',inp('sth',sp.th))+fld('Width',inp('swd',sp.wd))+fld('Length',inp('slen',sp.len))+'</div>'
-    +'<div class="pdi-sub">OBSERVED DIMENSIONS (mm)</div><div class="row r3">'+fld('Thickness',inp('oth',ob.th))+fld('Width',inp('owd',ob.wd))+fld('Length',inp('olen',ob.len))+'</div>'
-    +'<div class="row r2">'+fld('Qty (Nos)',inp('qty',data.qty))+fld('Weight (T)',inp('wt',data.wt))+'</div>';
+    +'<div class="row r3" style="margin-bottom:0">'+fld('Thickness',inp('oth',ob.th))+fld('Width',inp('owd',ob.wd))+fld('Length',inp('olen',ob.len))+'</div>';
   document.getElementById('pdi_items').appendChild(card);
 }
 function pdiRenumber(){var i=0;document.querySelectorAll('#pdi_items > div').forEach(function(c){i++;var b=c.querySelector('.ih b');if(b)b.textContent='Reading '+i;});}
 function collectItems(){var out=[];document.querySelectorAll('#pdi_items > div').forEach(function(c){var id=c.id.replace('pi_','');
   function g(s){return v('pi'+id+'_'+s);}
-  out.push({date:g('date'),so:g('so'),slip:g('slip'),make:g('make'),spec:{th:g('sth'),wd:g('swd'),len:g('slen')},obs:{th:g('oth'),wd:g('owd'),len:g('olen')},qty:g('qty'),wt:g('wt')});});
+  out.push({obs:{th:g('oth'),wd:g('owd'),len:g('olen')}});});
   return out;}
+function collectMeta(){return {coil_size:v('w_coil'),drawing_no:v('w_draw'),part_name:v('w_part'),
+  heat_no:v('w_heat'),inv_no:v('w_invno'),inv_date:v('pdi_date'),inv_qty:v('w_invqty'),
+  spec_th:v('w_spth'),spec_wd:v('w_spwd'),spec_len:v('w_splen')};}
 
 async function pdiNextNumber(){try{var r=await fetch('/pdi/next-number?wil=1',{cache:'no-store'});if(r.ok){var d=await r.json();document.getElementById('pdi_report_no').value=d.report_no;}}catch(e){}}
 function pdiWilRowsSync(){
@@ -118,7 +144,7 @@ async function pdiWilView(){
   if(!items.length){toast('err','Add at least one reading first');return;}
   var payload={report_no:v('pdi_report_no'),report_date:v('pdi_date'),customer:v('pdi_customer'),
     items:items,inspected_by:v('pdi_inspected'),wheels_india:true,
-    wil_rows:parseInt(document.getElementById('pdi_wil_rows').value||'36',10)};
+    wil_rows:parseInt(document.getElementById('pdi_wil_rows').value||'36',10),wil_meta:collectMeta()};
   var b=document.getElementById('pdi_wil_view');b.disabled=true;var lbl=b.textContent;b.textContent='Opening…';
   try{
     var r=await fetch('/pdi/wil-preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -132,7 +158,7 @@ async function pdiReset(scroll){
   document.getElementById('pdi_form_title').textContent='New WIL report';
   document.getElementById('pdi_save').textContent='Submit WIL report';
   document.getElementById('pdi_cancel').style.display='none';
-  document.getElementById('pdi_customer').value='';document.getElementById('pdi_inspected').value='';
+  ['pdi_customer','pdi_inspected','w_coil','w_draw','w_part','w_heat','w_invno','w_invqty','w_spth','w_spwd','w_splen'].forEach(function(id){sv(id,'');});
   document.getElementById('pdi_wil_rows').value='36';pdiWilRowsSync();
   document.querySelectorAll('#pdi_insp .pill.on').forEach(function(p){p.classList.remove('on');});
   document.getElementById('pdi_items').innerHTML='';pdiCount=0;pdiAddItem();
@@ -170,12 +196,13 @@ function pdiRender(){
 async function pdiEdit(rno){
   rno=decodeURIComponent(rno);
   var r;try{r=await fetch('/pdi/record?report_no='+encodeURIComponent(rno),{cache:'no-store'});}catch(e){toast('err','Couldn’t load report');return;}
-  if(!r.ok){toast('err','Couldn’t load report');return;}var d=await r.json();
+  if(!r.ok){toast('err','Couldn’t load report');return;}var d=await r.json();var m=d.wil_meta||{};
   document.getElementById('pdi_edit').value=rno;
   document.getElementById('pdi_report_no').value=d.report_no||rno;
   document.getElementById('pdi_date').value=String(d.report_date||'').slice(0,10)||today();
-  document.getElementById('pdi_customer').value=d.customer||'';
-  document.getElementById('pdi_inspected').value=d.inspected_by||'';
+  sv('pdi_customer',d.customer||'');sv('pdi_inspected',d.inspected_by||'');
+  sv('w_coil',m.coil_size);sv('w_draw',m.drawing_no);sv('w_part',m.part_name);sv('w_heat',m.heat_no);
+  sv('w_invno',m.inv_no);sv('w_invqty',m.inv_qty);sv('w_spth',m.spec_th);sv('w_spwd',m.spec_wd);sv('w_splen',m.spec_len);
   document.getElementById('pdi_wil_rows').value=(Number(d.wil_rows)>=80?'80':'36');pdiWilRowsSync();
   document.querySelectorAll('#pdi_insp .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-v')===d.inspected_by);});
   document.getElementById('pdi_items').innerHTML='';pdiCount=0;
@@ -192,10 +219,9 @@ async function pdiSubmit(){
   if(!v('pdi_report_no')){await pdiNextNumber();}
   var payload={report_no:v('pdi_report_no'),report_date:v('pdi_date'),customer:v('pdi_customer')||'Wheels India Limited',
     items:items,inspected_by:v('pdi_inspected'),wheels_india:true,
-    wil_rows:parseInt(document.getElementById('pdi_wil_rows').value||'36',10)};
+    wil_rows:parseInt(document.getElementById('pdi_wil_rows').value||'36',10),wil_meta:collectMeta()};
   var _td=today();
-  if(payload.report_date&&payload.report_date>_td){toast('err','Report date cannot be in the future — select today or a past date');return;}
-  for(var _i=0;_i<items.length;_i++){if(items[_i]&&items[_i].date&&items[_i].date>_td){toast('err','Reading '+(_i+1)+' date cannot be in the future');return;}}
+  if(payload.report_date&&payload.report_date>_td){toast('err','Date cannot be in the future — select today or a past date');return;}
   var b=document.getElementById('pdi_save');b.disabled=true;var lbl=b.textContent;b.textContent='Submitting…';
   try{var r=await fetch('/pdi/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     var d=await r.json().catch(function(){return{};});if(!r.ok||!d.ok)throw new Error(d.detail||'Submit failed');

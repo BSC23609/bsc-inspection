@@ -1095,15 +1095,30 @@ def build_wil_pdi_pdf(rep: dict) -> bytes:
     lab = lambda t: P(t, 7, True, colors.black, 0)
     date_s = str(rep.get("report_date") or "")[:10]
     it0 = items[0] if items else {}
-    so = _wil_val(it0.get("so")); slip = _wil_val(it0.get("slip")); make = _wil_val(it0.get("make"))
-    qty = sum((_num(i.get("qty")) or 0) for i in items)
+    # Header details: use the values typed in the report-header fields (wil_meta) when present;
+    # otherwise fall back to what can be read from the first reading row (older reports).
+    m = rep.get("wil_meta") or {}
+
+    def _hv(key, fallback=""):
+        val = m.get(key)
+        return val if (val is not None and str(val).strip() != "") else fallback
+
+    make = _hv("coil_size", _wil_val(it0.get("make")))
+    drawing = _hv("drawing_no", _wil_val(it0.get("so")))
+    part_name = _hv("part_name", "")
+    heat_no = _hv("heat_no", "")
+    inv_no = _hv("inv_no", _wil_val(it0.get("slip")))
+    inv_date = _hv("inv_date", date_s)
+    qty_sum = sum((_num(i.get("qty")) or 0) for i in items)
+    inv_qty = _hv("inv_qty", (f"{qty_sum:g}" if qty_sum else ""))
+    inv_cell = (str(inv_no) + ("  " + str(inv_date) if str(inv_date).strip() else "")).strip()
     info = [
         [lab("Supplier Name :"), ival("M/S BHARAT STEEL"), lab("Coil Size / Parent Material :"), ival(make),
          lab("Operation :"), ival("SHEARING / DECOILING")],
-        [lab("Vendor Code :"), ival("121809"), lab("Inv No / Date :"), ival((slip + "  " + date_s).strip()),
-         lab("Inv Quantity :"), ival(f"{qty:g}" if qty else "")],
-        [lab("Drawing / Part No & Rev No :"), ival(so), lab("Part Name / Size :"), ival(""),
-         lab("Heat / Batch Number :"), ival("")],
+        [lab("Vendor Code :"), ival("121809"), lab("Inv No / Date :"), ival(inv_cell),
+         lab("Inv Quantity :"), ival(inv_qty)],
+        [lab("Drawing / Part No & Rev No :"), ival(drawing), lab("Part Name / Size :"), ival(part_name),
+         lab("Heat / Batch Number :"), ival(heat_no)],
     ]
     itab = Table(info, colWidths=[W * 0.175, W * 0.17, W * 0.175, W * 0.145, W * 0.15, W * 0.185],
                  rowHeights=[14, 14, 14])
@@ -1143,7 +1158,10 @@ def build_wil_pdi_pdf(rep: dict) -> bytes:
     styles += [("SPAN", (5, 0), (5 + DIM - 1, 0)), ("BACKGROUND", (0, 0), (-1, 0), _GREYH)]
 
     sp0 = (it0.get("spec") or {}) if isinstance(it0.get("spec"), dict) else {}
-    spec_map = {"Thickness": sp0.get("th"), "width": sp0.get("wd"), "length": sp0.get("len")}
+    # Specification: use the header Spec fields (wil_meta) when given, else the first row's spec.
+    spec_map = {"Thickness": _hv("spec_th", sp0.get("th")),
+                "width": _hv("spec_wd", sp0.get("wd")),
+                "length": _hv("spec_len", sp0.get("len"))}
 
     def reading(idx, key):
         if 0 <= idx < len(items):
