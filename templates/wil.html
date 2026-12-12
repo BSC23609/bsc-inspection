@@ -54,15 +54,23 @@
     <div class="sub" id="w_fetchmsg" style="margin-top:7px">Enter the Sales Order No or Wheels India PO and tap Fetch — the Invoice No and Date fill in automatically.</div>
   </div>
 
-  <div class="wil-sec"><div class="t">REPORT DETAILS</div>
-    <div class="row r3">
+  <div class="wil-sec"><div class="t">BATCH / COIL — fetched from SAP</div>
+    <div class="row r4" style="margin-bottom:0;align-items:end">
+      <div class="field"><label>Coil No / Batch No</label><input id="w_batchlookup" placeholder="e.g. C103330205 or JW-006703" onkeydown="if(event.key==='Enter'){event.preventDefault();pdiWilBatch();}"></div>
+      <div class="field"><label>&nbsp;</label><button type="button" class="btn btn-ghost" style="width:100%" id="w_batchbtn" onclick="pdiWilBatch()">Fetch from SAP</button></div>
+      <div class="field"><label>Quantity</label><input id="w_invqty" placeholder="auto / manual"></div>
+      <div class="field"><label>Heat / Batch Number</label><input id="w_heat" placeholder="auto / manual"></div>
+    </div>
+    <div class="field" id="w_batchpickwrap" style="display:none;margin-top:10px"><label>Choose the record</label>
+      <select id="w_batchpick" onchange="pdiWilBatchPick()"></select></div>
+    <div class="sub" id="w_batchmsg" style="margin-top:7px">Enter the Coil No or Batch No and tap Fetch — Quantity and Heat/Batch fill in automatically. You can also type them manually.</div>
+  </div>
+
+  <div class="wil-sec"><div class="t">REPORT DETAILS (manual)</div>
+    <div class="row r3" style="margin-bottom:0">
       <div class="field"><label>Drawing / Part No</label><input id="w_draw" placeholder="e.g. 1243265"></div>
       <div class="field"><label>Revision No</label><input id="w_rev" placeholder="e.g. 0"></div>
       <div class="field"><label>Part Name / Size</label><input id="w_part" placeholder="Part name / size"></div>
-    </div>
-    <div class="row r2" style="margin-bottom:0">
-      <div class="field"><label>Invoice Quantity</label><input id="w_invqty" placeholder="e.g. 450"></div>
-      <div class="field"><label>Heat / Batch Number</label><input id="w_heat" placeholder="Heat / batch no"></div>
     </div>
   </div>
 
@@ -140,7 +148,7 @@ function collectItems(){var out=[];document.querySelectorAll('#pdi_items > div')
   return out;}
 function collectMeta(){return {drawing_no:v('w_draw'),rev_no:v('w_rev'),part_name:v('w_part'),
   heat_no:v('w_heat'),inv_no:v('w_invno'),inv_date:v('pdi_date'),inv_qty:v('w_invqty'),so_po:v('w_lookup'),
-  spec_th:v('w_spth'),spec_wd:v('w_spwd'),spec_len:v('w_splen')};}
+  batch_ref:v('w_batchlookup'),spec_th:v('w_spth'),spec_wd:v('w_spwd'),spec_len:v('w_splen')};}
 function pdiWilPick(){
   var s=document.getElementById('w_pick');if(!s||!s.value)return;
   var parts=s.value.split('||');sv('w_invno',parts[0]||'');sv('pdi_date',parts[1]||'');
@@ -190,14 +198,44 @@ async function pdiWilView(){
     setTimeout(function(){URL.revokeObjectURL(url);},60000);
   }catch(e){toast('err','Couldn’t open WIL report');}finally{b.disabled=false;b.textContent=lbl;}
 }
+function pdiWilBatchPick(){
+  var s=document.getElementById('w_batchpick');if(!s||!s.value)return;
+  var p=s.value.split('||');sv('w_invqty',p[0]||'');sv('w_heat',p[1]||'');
+}
+async function pdiWilBatch(){
+  var q=(v('w_batchlookup')||'').trim();
+  var msg=document.getElementById('w_batchmsg');
+  var pw=document.getElementById('w_batchpickwrap'),ps=document.getElementById('w_batchpick');
+  pw.style.display='none';ps.innerHTML='';
+  if(!q){toast('err','Enter the Coil No or Batch No first');return;}
+  var b=document.getElementById('w_batchbtn');b.disabled=true;var lbl=b.textContent;b.textContent='Fetching…';
+  try{
+    var r=await fetch('/pdi/wil-batch-lookup?q='+encodeURIComponent(q),{cache:'no-store'});
+    var d=await r.json().catch(function(){return{};});
+    if(!r.ok)throw new Error(d.detail||'lookup failed');
+    var m=d.matches||[];
+    if(!m.length){msg.textContent='No SAP coil/batch found for “'+q+'”. You can type Quantity and Heat/Batch manually.';return;}
+    function lineQty(x){return x.qty?(Number(x.qty).toFixed(3)+' MT'):'';}
+    if(m.length===1){sv('w_invqty',m[0].qty?Number(m[0].qty).toFixed(3):'');sv('w_heat',m[0].batch||'');
+      msg.textContent='Matched '+m[0].source+' · coil '+m[0].coil_no+(m[0].grade?(' · '+m[0].grade):'')+' · '+lineQty(m[0])+'.';return;}
+    var cap=m.slice(0,200);
+    ps.innerHTML='<option value="">— select record ('+m.length+' found'+(m.length>cap.length?(', newest '+cap.length+' shown'):'')+') —</option>'
+      +cap.map(function(x){return '<option value="'+esc(x.qty?Number(x.qty).toFixed(3):'')+'||'+esc(x.batch)+'">'
+        +esc(x.source)+' · '+esc(x.date)+' · coil '+esc(x.coil_no)+' · '+esc(lineQty(x))+(x.grade?(' · '+esc(x.grade)):'')+'</option>';}).join('');
+    pw.style.display='';
+    msg.textContent=m.length+' SAP records found for this coil/batch — choose the right one below.';
+  }catch(e){msg.textContent='Couldn’t fetch from SAP. '+((e&&e.message)||'');}finally{b.disabled=false;b.textContent=lbl;}
+}
 async function pdiReset(scroll){
   document.getElementById('pdi_edit').value='';
   document.getElementById('pdi_form_title').textContent='New WIL report';
   document.getElementById('pdi_save').textContent='Submit WIL report';
   document.getElementById('pdi_cancel').style.display='none';
-  ['pdi_customer','pdi_inspected','w_lookup','w_invno','w_draw','w_rev','w_part','w_heat','w_invqty','w_spth','w_spwd','w_splen'].forEach(function(id){sv(id,'');});
+  ['pdi_customer','pdi_inspected','w_lookup','w_invno','w_batchlookup','w_draw','w_rev','w_part','w_heat','w_invqty','w_spth','w_spwd','w_splen'].forEach(function(id){sv(id,'');});
   var _fm=document.getElementById('w_fetchmsg');if(_fm)_fm.textContent='Enter the Sales Order No or Wheels India PO and tap Fetch — the Invoice No and Date fill in automatically.';
   var _pw=document.getElementById('w_pickwrap'),_ps=document.getElementById('w_pick');if(_pw)_pw.style.display='none';if(_ps)_ps.innerHTML='';
+  var _bm=document.getElementById('w_batchmsg');if(_bm)_bm.textContent='Enter the Coil No or Batch No and tap Fetch — Quantity and Heat/Batch fill in automatically. You can also type them manually.';
+  var _bw=document.getElementById('w_batchpickwrap'),_bs=document.getElementById('w_batchpick');if(_bw)_bw.style.display='none';if(_bs)_bs.innerHTML='';
   document.getElementById('pdi_wil_rows').value='36';pdiWilRowsSync();
   document.querySelectorAll('#pdi_insp .pill.on').forEach(function(p){p.classList.remove('on');});
   document.getElementById('pdi_items').innerHTML='';pdiCount=0;pdiAddItem();
@@ -240,7 +278,7 @@ async function pdiEdit(rno){
   document.getElementById('pdi_report_no').value=d.report_no||rno;
   document.getElementById('pdi_date').value=String(d.report_date||'').slice(0,10)||today();
   sv('pdi_customer',d.customer||'');sv('pdi_inspected',d.inspected_by||'');
-  sv('w_lookup',m.so_po);sv('w_draw',m.drawing_no);sv('w_rev',m.rev_no);sv('w_part',m.part_name);sv('w_heat',m.heat_no);
+  sv('w_lookup',m.so_po);sv('w_batchlookup',m.batch_ref);sv('w_draw',m.drawing_no);sv('w_rev',m.rev_no);sv('w_part',m.part_name);sv('w_heat',m.heat_no);
   sv('w_invno',m.inv_no);sv('w_invqty',m.inv_qty);sv('w_spth',m.spec_th);sv('w_spwd',m.spec_wd);sv('w_splen',m.spec_len);
   document.getElementById('pdi_wil_rows').value=(Number(d.wil_rows)>=80?'80':'36');pdiWilRowsSync();
   document.querySelectorAll('#pdi_insp .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-v')===d.inspected_by);});

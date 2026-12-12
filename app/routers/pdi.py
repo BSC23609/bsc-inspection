@@ -419,6 +419,43 @@ async def wil_invoice_lookup(q: str = Query(...), emp: dict = Depends(require_em
     return JSONResponse({"matches": out}, headers={"Cache-Control": "no-store"})
 
 
+@router.get("/wil-batch-lookup")
+async def wil_batch_lookup(q: str = Query(...), emp: dict = Depends(require_employee)):
+    """Fetch Quantity + Heat/Batch (and dimensions) from the SAP inward/production feeds
+    for a Coil No or Batch No. Read-only — never writes to SAP. Most recent first."""
+    key = insp_data.norm(q)
+    if not key or len(key) < 3:
+        return JSONResponse({"matches": []}, headers={"Cache-Control": "no-store"})
+    if not insp_data.is_configured():
+        raise HTTPException(503, "SAP feed not configured")
+    try:
+        inward = await insp_data.inward()
+        prod = await insp_data.production()
+    except Exception as e:
+        raise HTTPException(502, f"SAP feed not reachable: {e}")
+    out = []
+    for r in prod:
+        toks = insp_data.coil_tokens(r.get("CoilNo"))
+        if key in toks or key == insp_data.norm(r.get("CoilNo")):
+            dims = insp_data.parse_dims(r.get("OutDescr"))
+            out.append({"source": "production", "batch": str(r.get("CoilNo") or ""),
+                        "coil_no": str(r.get("CoilNo") or ""), "qty": str(r.get("Qty") or ""),
+                        "grade": str(r.get("Grade") or ""), "descr": str(r.get("OutDescr") or ""),
+                        "date": (str(r.get("ProdDate") or ""))[:10],
+                        "thk": dims["thk"], "wid": dims["wid"], "len": dims["len"]})
+    for r in inward:
+        toks = insp_data.coil_tokens(r.get("CoilNo"))
+        if key in toks or key == insp_data.norm(r.get("CoilNo")) or key == insp_data.norm(r.get("SapBatch")):
+            dims = insp_data.parse_dims(r.get("Descr"))
+            out.append({"source": "inward", "batch": str(r.get("SapBatch") or r.get("CoilNo") or ""),
+                        "coil_no": str(r.get("CoilNo") or ""), "qty": str(r.get("Qty") or ""),
+                        "grade": "", "descr": str(r.get("Descr") or ""),
+                        "date": (str(r.get("GRPODate") or ""))[:10],
+                        "thk": dims["thk"], "wid": dims["wid"], "len": dims["len"]})
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return JSONResponse({"matches": out}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/wil-preview")
 async def pdi_wil_preview(body: PdiIn, emp: dict = Depends(require_employee)):
     """Build the WIL-format report straight from the form (no save needed), so the
