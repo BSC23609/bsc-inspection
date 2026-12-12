@@ -410,11 +410,13 @@ async def wil_invoice_lookup(q: str = Query(...), emp: dict = Depends(require_em
     out = []
     for r in rows:
         if _alnum_key(r.get("SO_No")) == key or _alnum_key(r.get("NumAtCard")) == key:
+            # Qty is present only once the SAP dispatch export adds a delivered-quantity column.
             out.append({"invoice_no": str(r.get("DispatchDoc") or ""),
                         "invoice_date": (str(r.get("DispatchDate") or ""))[:10],
                         "so_no": str(r.get("SO_No") or ""),
                         "customer_po": str(r.get("NumAtCard") or ""),
-                        "customer": str(r.get("Customer") or "")})
+                        "customer": str(r.get("Customer") or ""),
+                        "qty": str(r.get("Qty") or r.get("Quantity") or "")})
     out.sort(key=lambda x: x["invoice_date"], reverse=True)
     return JSONResponse({"matches": out}, headers={"Cache-Control": "no-store"})
 

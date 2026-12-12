@@ -152,6 +152,7 @@ function collectMeta(){return {drawing_no:v('w_draw'),rev_no:v('w_rev'),part_nam
 function pdiWilPick(){
   var s=document.getElementById('w_pick');if(!s||!s.value)return;
   var parts=s.value.split('||');sv('w_invno',parts[0]||'');sv('pdi_date',parts[1]||'');
+  if(parts[2])sv('w_invqty',parts[2]);
 }
 async function pdiWilFetch(){
   var q=(v('w_lookup')||'').trim();
@@ -167,11 +168,12 @@ async function pdiWilFetch(){
     var m=d.matches||[];
     if(!m.length){sv('w_invno','');sv('pdi_date',today());msg.textContent='No SAP delivery found for “'+q+'”. Check the SO No / PO.';return;}
     if(m.length===1){sv('w_invno',m[0].invoice_no);sv('pdi_date',m[0].invoice_date);
-      msg.textContent='Matched SAP delivery Doc '+m[0].invoice_no+' · '+m[0].invoice_date+'.';return;}
+      if(m[0].qty)sv('w_invqty',Number(m[0].qty).toFixed(3));
+      msg.textContent='Matched SAP delivery Doc '+m[0].invoice_no+' · '+m[0].invoice_date+(m[0].qty?(' · Qty '+Number(m[0].qty).toFixed(3)):'')+'.';return;}
     // several deliveries: let the user pick the exact one
     var cap=m.slice(0,200);
     ps.innerHTML='<option value="">— select delivery ('+m.length+' found'+(m.length>cap.length?(', newest '+cap.length+' shown'):'')+') —</option>'
-      +cap.map(function(x){return '<option value="'+esc(x.invoice_no)+'||'+esc(x.invoice_date)+'">Doc '+esc(x.invoice_no)+' · '+esc(x.invoice_date)+'</option>';}).join('');
+      +cap.map(function(x){var qd=x.qty?(' · Qty '+Number(x.qty).toFixed(3)):'';return '<option value="'+esc(x.invoice_no)+'||'+esc(x.invoice_date)+'||'+esc(x.qty||'')+'">Doc '+esc(x.invoice_no)+' · '+esc(x.invoice_date)+qd+'</option>';}).join('');
     pw.style.display='';sv('w_invno','');
     msg.textContent=m.length+' deliveries found for this SO/PO — choose the exact delivery below. (A Customer PO often repeats across many deliveries; the Sales Order No is more specific.)';
   }catch(e){msg.textContent='Couldn’t fetch from SAP. '+((e&&e.message)||'');}finally{b.disabled=false;b.textContent=lbl;}
