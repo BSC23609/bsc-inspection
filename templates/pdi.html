@@ -36,7 +36,11 @@
   <div class="kpi"><span class="ki">{{ icon('inspect',20) }}</span><div><div class="k-lab">Today</div><div class="k-val tnum" id="kpi_today">0</div></div></div>
 </div>
 
-<div class="panel"><div class="panel-head"><span class="hi">{{ icon('plus',17) }}</span><span id="pdi_form_title">New PDI report</span></div>
+<div class="panel"><div class="panel-head" style="display:flex;align-items:center;gap:8px">
+  <span class="hi">{{ icon('plus',17) }}</span><span id="pdi_form_title">New PDI report</span>
+  <a href="/wil" style="margin-left:auto;display:inline-flex;align-items:center;gap:7px;text-decoration:none;border:1px solid var(--blue);background:var(--blue-soft);color:var(--blue-ink);border-radius:9px;padding:7px 12px;font-size:12.5px;font-weight:600;white-space:nowrap">
+    <span style="display:inline-flex">{{ icon('truck',15) }}</span> WIL Pre-Delivery Inspection Report
+  </a></div>
 <div class="panel-body"><div class="pdi"><input type="hidden" id="pdi_edit" value="">
   <div class="row r3">
     <div class="field"><label>Report No</label><input id="pdi_report_no" readonly placeholder="auto"></div>
