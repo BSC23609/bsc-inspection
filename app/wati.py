@@ -170,7 +170,7 @@ async def send_template(template: str, number: str, params, broadcast: str = "")
         parameters = [{"name": str(i + 1), "value": str(v)} for i, v in enumerate(vals)]
     body = {
         "template_name": template,
-        "broadcast_name": broadcast or template,
+        "broadcast_name": "QMS_" + (broadcast or template),   # grouped by app in WATI → Campaigns (search "QMS_")
         "parameters": parameters,
     }
     r, err = await _wati_post(num, body)
@@ -197,7 +197,7 @@ async def send_otp(number: str, code: str):
         return False, "No valid mobile number."
     body = {
         "template_name": WATI_OTP_TEMPLATE,
-        "broadcast_name": WATI_OTP_BROADCAST or WATI_OTP_TEMPLATE,
+        "broadcast_name": "QMS_" + (WATI_OTP_BROADCAST or WATI_OTP_TEMPLATE),
         "parameters": [{"name": WATI_OTP_PARAM, "value": str(code)}],
     }
     r, err = await _wati_post(num, body)

@@ -65,7 +65,7 @@ def send_whatsapp_code(phone: str, code: str) -> tuple[bool, str]:
     token = _env("WATI_TOKEN")
     body = json.dumps({
         "template_name": _env("WATI_OTP_TEMPLATE") or "otp_password2",
-        "broadcast_name": f"bsg_hub_reset_{int(time.time())}",
+        "broadcast_name": "HUB_password_reset",
         "parameters": [{"name": "1", "value": code}],
     }).encode()
     req = urllib.request.Request(
