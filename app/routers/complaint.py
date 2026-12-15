@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
-from .. import db, graph, odsync
+from .. import db, graph, odsync, notify
 from ..auth import require_employee
 from ..config import ONEDRIVE_BASE
 from ..pdfgen import build_complaint_pdf
@@ -240,6 +240,8 @@ class QCIn(BaseModel):
     resolution: Optional[str] = ""
     attachments: dict = {}
     photos: list = []
+    email_cc: Optional[bool] = True     # "Email CC" checkbox — copy the customer on the mail
+    send_mail: Optional[bool] = True    # send the complaint mail to the vendor on raise
 
 
 def _d(v):
@@ -289,6 +291,79 @@ async def qc_record(complaint_no: str = Query(...), emp: dict = Depends(require_
     return JSONResponse(jsonable_encoder(d), headers={"Cache-Control": "no-store"})
 
 
+def _complaint_html(d: dict) -> str:
+    def row(lbl, val):
+        val = "" if val in (None, "") else str(val)
+        return (f"<tr><td style='padding:5px 10px;border:1px solid #d9e1ec;background:#f4f7fb;"
+                f"font-weight:600;white-space:nowrap'>{lbl}</td>"
+                f"<td style='padding:5px 10px;border:1px solid #d9e1ec'>{val}</td></tr>")
+    rows = (row("Complaint No", d.get("complaint_no")) + row("Date", str(d.get("qc_date") or "")[:10])
+            + row("Vendor / Mill", f"{d.get('vendor_name') or ''} {('(' + d.get('mill') + ')') if d.get('mill') else ''}".strip())
+            + row("Grade", d.get("grade")) + row("Dimensions", d.get("dimensions"))
+            + row("Batch No", d.get("batch_number")) + row("TC No", d.get("tc_number"))
+            + row("Invoice No / Date", f"{d.get('invoice_no') or ''}  {str(d.get('invoice_date') or '')[:10]}".strip())
+            + row("Quantity", d.get("quantity")) + row("Customer", d.get("customer_name")))
+    return (
+        "<div style='font-family:Arial,sans-serif;color:#1e1d1d;font-size:14px'>"
+        f"<p>Dear {d.get('vendor_name') or 'Sir/Madam'},</p>"
+        f"<p>Please find below a quality complaint raised against material supplied by you "
+        f"(Complaint No <b>{d.get('complaint_no')}</b>). The complaint sheet is attached.</p>"
+        f"<table style='border-collapse:collapse;margin:10px 0'>{rows}</table>"
+        f"<p style='margin:10px 0 4px'><b>Defect reported:</b></p>"
+        f"<div style='padding:8px 10px;border:1px solid #d9e1ec;background:#fff7f6;white-space:pre-wrap'>"
+        f"{(d.get('defect_description') or '').strip()}</div>"
+        "<p style='margin-top:14px'>We request your review and corrective action at the earliest.</p>"
+        "<p>Regards,<br>Quality Assurance<br>Bharat Steel (Chennai) Pvt. Ltd.</p></div>")
+
+
+async def _send_complaint_mail(d: dict, email_cc: bool) -> dict:
+    """Mail the complaint: To = vendor, CC = customer (only when email_cc). Attaches the
+    complaint PDF. Returns a small status dict for the UI. Never raises."""
+    vendor_to = (d.get("vendor_email") or "").strip()
+    cust_cc = (d.get("customer_email") or "").strip()
+    if not vendor_to:
+        return {"ok": False, "detail": "No vendor email — add one to send the complaint.",
+                "to": "", "cc": ""}
+    cc = cust_cc if (email_cc and cust_cc) else ""
+    subject = f"Quality Complaint {d.get('complaint_no')} — {d.get('grade') or ''} {d.get('batch_number') or ''}".strip()
+    try:
+        payload = d.get("payload")
+        if isinstance(payload, str):
+            payload = json.loads(payload or "{}")
+        rep = {f: d.get(f) for f in _FIELDS}
+        rep["complaint_no"] = d["complaint_no"]
+        rep["created_by"] = d.get("created_by")
+        rep["qc_date"] = str(d.get("qc_date") or "")
+        rep["invoice_date"] = str(d.get("invoice_date") or "")
+        rep["assets"] = (payload or {}).get("assets", {})
+        pdf = build_complaint_pdf(rep)
+        atts = [(f"{_safe(d['complaint_no'])}.pdf", pdf, "application/pdf")]
+    except Exception:
+        atts = None
+    ok, detail = notify.send_email_html(vendor_to, subject, _complaint_html(d),
+                                        cc=cc, attachments=atts)
+    return {"ok": ok, "detail": detail, "to": vendor_to, "cc": cc}
+
+
+async def _mark_emailed(cno: str, res: dict):
+    """Record the send on the complaint's payload so a later edit/save doesn't resend."""
+    if not res.get("ok"):
+        return
+    row = await db.fetchrow("SELECT payload FROM quality_complaints WHERE complaint_no=$1", cno)
+    payload = row and row["payload"]
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except Exception:
+            payload = {}
+    payload = payload or {}
+    payload["emailed_at"] = datetime.now(IST).strftime("%d-%b-%Y %H:%M")
+    payload["emailed_to"] = res.get("to")
+    payload["emailed_cc"] = res.get("cc")
+    await db.execute("UPDATE quality_complaints SET payload=$1 WHERE complaint_no=$2",
+                     json.dumps(payload), cno)
+
+
 @router.post("/submit")
 async def qc_submit(body: QCIn, emp: dict = Depends(require_employee)):
     await ensure_table()
@@ -299,6 +374,20 @@ async def qc_submit(body: QCIn, emp: dict = Depends(require_employee)):
     # upload assets first so paths can be stored in payload
     assets = await _handle_assets(cno, body.attachments or {}, body.photos or [])
     vals = {f: getattr(body, f) or "" for f in _FIELDS}
+    # carry forward the email-sent marker so an edit/save doesn't resend the mail
+    prev = await db.fetchrow("SELECT payload FROM quality_complaints WHERE complaint_no=$1", cno)
+    prev_payload = prev and prev["payload"]
+    if isinstance(prev_payload, str):
+        try:
+            prev_payload = json.loads(prev_payload)
+        except Exception:
+            prev_payload = {}
+    prev_payload = prev_payload or {}
+    already_emailed = bool(prev_payload.get("emailed_at"))
+    new_payload = {"assets": assets}
+    for k in ("emailed_at", "emailed_to", "emailed_cc"):
+        if prev_payload.get(k):
+            new_payload[k] = prev_payload[k]
     await db.execute(
         "INSERT INTO quality_complaints (complaint_no,source,filed_by,qc_date,customer_name,"
         "customer_email,grade,dimensions,batch_number,tc_number,invoice_no,invoice_date,quantity,"
@@ -315,9 +404,32 @@ async def qc_submit(body: QCIn, emp: dict = Depends(require_employee)):
         vals["customer_email"], vals["grade"], vals["dimensions"], vals["batch_number"],
         vals["tc_number"], vals["invoice_no"], _d(body.invoice_date), vals["quantity"], vals["mill"],
         vals["vendor_name"], vals["vendor_email"], vals["defect_description"],
-        vals["status"] or "Open", vals["resolution"], json.dumps({"assets": assets}), by)
+        vals["status"] or "Open", vals["resolution"], json.dumps(new_payload), by)
     od = await od_sync(cno)              # awaited: Vercel kills post-response work
-    return {"ok": True, "complaint_no": cno, "onedrive": od}
+    # Send the complaint mail to the vendor (To) + customer CC, once, when raised.
+    email = None
+    if body.send_mail and not already_emailed:
+        row = await db.fetchrow("SELECT * FROM quality_complaints WHERE complaint_no=$1", cno)
+        email = await _send_complaint_mail(dict(row), bool(body.email_cc))
+        await _mark_emailed(cno, email)
+    return {"ok": True, "complaint_no": cno, "onedrive": od, "email": email}
+
+
+class SendIn(BaseModel):
+    complaint_no: str
+    email_cc: Optional[bool] = True
+
+
+@router.post("/send-email")
+async def qc_send_email(body: SendIn, emp: dict = Depends(require_employee)):
+    """Manually (re)send the complaint mail — To the vendor, CC the customer when email_cc."""
+    await ensure_table()
+    row = await db.fetchrow("SELECT * FROM quality_complaints WHERE complaint_no=$1", body.complaint_no)
+    if not row:
+        raise HTTPException(404, "not found")
+    res = await _send_complaint_mail(dict(row), bool(body.email_cc))
+    await _mark_emailed(body.complaint_no, res)
+    return {"ok": res.get("ok"), "email": res}
 
 
 class StatusIn(BaseModel):

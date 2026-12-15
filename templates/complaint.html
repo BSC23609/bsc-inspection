@@ -118,6 +118,13 @@
       </div>
       <div class="field"><label>Vendor Email</label><input id="qc_vendor_email" placeholder="vendor@example.com"></div>
     </div>
+    <div class="field" style="margin-top:4px;padding:9px 11px;background:#f4f9fe;border:1px solid var(--line);border-radius:9px">
+      <label style="display:flex;align-items:center;gap:9px;cursor:pointer;font-weight:600">
+        <input type="checkbox" id="qc_email_cc" checked style="width:16px;height:16px;cursor:pointer">
+        Email CC — send a copy to the customer
+      </label>
+      <div class="sub" style="margin-top:5px">On save, the complaint is e-mailed <b>To the vendor</b>; the customer is <b>CC’d</b> only when this box is ticked.</div>
+    </div>
   </div>
 
   <div class="qc-sec">
@@ -203,6 +210,7 @@ async function qcReset(scroll){
   qcAttach={};qcPhotos=[];qcRenderPhotos();
   ['po','so','tc','invoice'].forEach(function(k){var b=document.getElementById('f_'+k);if(b){b.classList.remove('has');b.querySelector('.t').textContent='Upload';}});
   sv('qc_date',today());
+  var _cc=document.getElementById('qc_email_cc');if(_cc)_cc.checked=true;
   await qcNext();
   if(scroll)window.scrollTo({top:0,behavior:'smooth'});
 }
@@ -246,7 +254,7 @@ function qcRender(){
     var src=String(x.source||'').toLowerCase().charAt(0)==='v'?'Vendor':'Cust';
     return'<tr><td>'+g(x.complaint_no)+'</td><td class="c">'+src+'</td><td>'+g(String(x.qc_date||'').slice(0,10))+'</td><td>'+g(x.customer_name)+'</td>'
       +'<td>'+g(x.batch_number)+'</td><td class="c">'+g(x.mill)+'</td><td class="c">'+stBadge(x.status)+'</td>'
-      +'<td class="c"><a href="#" onclick="qcProcess(\''+encodeURIComponent(x.complaint_no||'')+'\');return false" class="ic-edit" style="font-weight:700">Process →</a> · <a href="/complaint/pdf?complaint_no='+encodeURIComponent(x.complaint_no||'')+'" target="_blank" class="ic-edit">PDF</a><br><a href="#" onclick="qcEdit(\''+encodeURIComponent(x.complaint_no||'')+'\');return false" class="ic-edit">Edit</a> · <a href="#" onclick="qcDel(\''+encodeURIComponent(x.complaint_no||'')+'\');return false" class="ic-del">Del</a></td></tr>';
+      +'<td class="c"><a href="#" onclick="qcProcess(\''+encodeURIComponent(x.complaint_no||'')+'\');return false" class="ic-edit" style="font-weight:700">Process →</a> · <a href="/complaint/pdf?complaint_no='+encodeURIComponent(x.complaint_no||'')+'" target="_blank" class="ic-edit">PDF</a><br><a href="#" onclick="qcEmail(\''+encodeURIComponent(x.complaint_no||'')+'\');return false" class="ic-edit">Email</a> · <a href="#" onclick="qcEdit(\''+encodeURIComponent(x.complaint_no||'')+'\');return false" class="ic-edit">Edit</a> · <a href="#" onclick="qcDel(\''+encodeURIComponent(x.complaint_no||'')+'\');return false" class="ic-del">Del</a></td></tr>';
   }).join('');
   host.innerHTML='<table class="dgrid">'+cg+'<thead>'+hd+'</thead><tbody>'+body+'</tbody></table>';
 }
@@ -328,7 +336,8 @@ async function qcSubmit(){
     customer_name:v('qc_customer'),customer_email:v('qc_customer_email'),grade:v('qc_grade'),dimensions:v('qc_dim'),
     batch_number:v('qc_batch'),tc_number:v('qc_tc'),invoice_no:v('qc_inv'),invoice_date:v('qc_inv_date'),quantity:v('qc_qty'),
     mill:v('qc_mill_v'),vendor_name:v('qc_vendor_v'),vendor_email:v('qc_vendor_email'),defect_description:v('qc_remarks'),
-    status:v('qc_status_v')||'Open',resolution:v('qc_resolution'),attachments:qcAttach,photos:qcPhotos};
+    status:v('qc_status_v')||'Open',resolution:v('qc_resolution'),attachments:qcAttach,photos:qcPhotos,
+    email_cc:document.getElementById('qc_email_cc').checked,send_mail:true};
   if(!p.complaint_no){toast('err','No complaint number — reload the page');return;}
   if(!p.filed_by){toast('err','Enter who is filing');return;}
   if(!p.customer_name){toast('err','Enter the customer name');return;}
@@ -339,9 +348,19 @@ async function qcSubmit(){
   try{var r=await fetch('/complaint/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(p)});
     var d=await r.json().catch(function(){return{};});if(!r.ok||!d.ok)throw new Error(d.detail||'Save failed');
     toast('ok','Complaint '+(d.complaint_no||p.complaint_no)+' saved · PDF + register updated');
+    if(d.email){ if(d.email.ok){ toast('ok','Email sent to vendor '+d.email.to+(d.email.cc?(' · cc '+d.email.cc):'')); }
+      else { toast('err','Email not sent: '+(d.email.detail||'unknown')); } }
     await qcReset(false);await qcLoad();window.scrollTo({top:0,behavior:'smooth'});
   }catch(e){toast('err','Couldn’t save: '+((e&&e.message)||e));}finally{b.disabled=false;b.textContent=lbl;}
 }
+async function qcEmail(cno){cno=decodeURIComponent(cno);
+  if(!confirm('Send the complaint email to the vendor for '+cno+'?'))return;
+  var ccCust=confirm('Also CC a copy to the customer?\n\nOK = CC customer · Cancel = vendor only');
+  try{var r=await fetch('/complaint/send-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({complaint_no:cno,email_cc:ccCust})});
+    var d=await r.json().catch(function(){return{};});
+    if(d&&d.email&&d.email.ok){toast('ok','Email sent to vendor '+d.email.to+(d.email.cc?(' · cc '+d.email.cc):''));}
+    else{toast('err','Email not sent: '+((d&&d.email&&d.email.detail)||'unknown'));}
+  }catch(e){toast('err','Couldn’t send: '+((e&&e.message)||e));}}
 async function qcDel(cno){cno=decodeURIComponent(cno);if(!confirm('Delete complaint '+cno+'?'))return;
   try{var r=await fetch('/complaint/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({complaint_no:cno})});
     var d=await r.json().catch(function(){return{};});if(!r.ok||!d.ok)throw new Error('failed');toast('ok','Complaint deleted');await qcLoad();

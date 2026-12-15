@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import smtplib
 import time
 import urllib.error
 import urllib.request
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email import encoders
 
 
 def _env(name: str, default: str = "") -> str:
@@ -94,24 +97,57 @@ def send_whatsapp_code(phone: str, code: str) -> tuple[bool, str]:
     return True, "sent"
 
 
-def send_email_html(to: str, subject: str, html: str, text_fallback: str = "") -> tuple[bool, str]:
-    """Send a general HTML email over SMTP. Returns (ok, detail)."""
+def _addr_list(v) -> list:
+    """Normalise a string / comma-list / list of emails into a clean list."""
+    if not v:
+        return []
+    items = v if isinstance(v, (list, tuple)) else re.split(r"[;,]", str(v))
+    out = []
+    for x in items:
+        x = (x or "").strip()
+        if x and x not in out:
+            out.append(x)
+    return out
+
+
+def send_email_html(to: str, subject: str, html: str, text_fallback: str = "",
+                    cc=None, attachments=None) -> tuple[bool, str]:
+    """Send a general HTML email over SMTP, optionally with CC recipients and file
+    attachments (a list of (filename, bytes, mime) tuples). Returns (ok, detail)."""
     if not email_ready():
         return False, "Email not set up"
     sender = os.getenv("SMTP_FROM", "info@bharatsteels.in")
-    msg = MIMEMultipart("alternative")
+    to_list = _addr_list(to)
+    cc_list = [c for c in _addr_list(cc) if c not in to_list]
+    if not to_list:
+        return False, "No To address"
+    body = MIMEMultipart("alternative")
+    if text_fallback:
+        body.attach(MIMEText(text_fallback, "plain"))
+    body.attach(MIMEText(html, "html"))
+    if attachments:
+        msg = MIMEMultipart("mixed")
+        msg.attach(body)
+        for fn, data, mime in attachments:
+            maintype, _, subtype = (mime or "application/octet-stream").partition("/")
+            part = MIMEBase(maintype or "application", subtype or "octet-stream")
+            part.set_payload(data)
+            encoders.encode_base64(part)
+            part.add_header("Content-Disposition", "attachment", filename=fn)
+            msg.attach(part)
+    else:
+        msg = body
     msg["Subject"] = subject
     msg["From"] = f"{os.getenv('SMTP_FROM_NAME', 'Bharat Steel Group')} <{sender}>"
-    msg["To"] = to
-    if text_fallback:
-        msg.attach(MIMEText(text_fallback, "plain"))
-    msg.attach(MIMEText(html, "html"))
+    msg["To"] = ", ".join(to_list)
+    if cc_list:
+        msg["Cc"] = ", ".join(cc_list)
     try:
         with smtplib.SMTP(os.getenv("SMTP_HOST"), int(os.getenv("SMTP_PORT", "587")), timeout=20) as s:
             s.starttls()
             if os.getenv("SMTP_USER"):
                 s.login(os.getenv("SMTP_USER"), os.getenv("SMTP_PASS", ""))
-            s.sendmail(sender, [to], msg.as_string())
+            s.sendmail(sender, to_list + cc_list, msg.as_string())
     except Exception as exc:  # noqa: BLE001
         return False, f"SMTP error: {type(exc).__name__}: {str(exc)[:150]}"
     return True, "sent"
