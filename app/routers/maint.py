@@ -6300,8 +6300,18 @@ async def daily_close(token: str = Query(default=""), date: str = Query(default=
             "SELECT checkpoint_id FROM maint_checkpoint_done "
             "WHERE period_key=$1 AND checkpoint_id = ANY($2::int[])",
             pk, [r["id"] for r in cps])}
-        if all(cid_ in done_ids for cid_ in required):
-            complete += 1                      # fully done -> PDF already filed at completion
+        # A board "Complete" records a maint_logs completion but writes per-checkpoint 'done'
+        # rows only for results that carry a cp_id — a quick complete writes none. Treat any
+        # machine that HAS a completion log for this period as done, so the close NEVER deletes
+        # a logged entry. (Before this, such completions were wiped from the OneDrive log and
+        # their PDF removed at the 7 PM close — "where is the other machine entry".)
+        _logrows = await db.fetch(
+            "SELECT done_at FROM maint_logs WHERE checklist_id=$1 AND asset_id=$2 "
+            "AND done_at IS NOT NULL", clid, s.get("asset_id"))
+        has_log = any(_period_key(cname, l["done_at"].astimezone(IST).date()) == pk
+                      for l in _logrows)
+        if has_log or all(cid_ in done_ids for cid_ in required):
+            complete += 1                      # fully done / logged -> PDF already filed at completion
             continue
         assignees = {r["assigned_emp_id"] for r in cps
                      if r["assigned_emp_id"] and r["assigned_emp_id"] not in absent}
