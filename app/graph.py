@@ -215,6 +215,71 @@ async def download_item(token: str, item_id: str) -> bytes | None:
     return r.content if r.status_code == 200 else None
 
 
+# ---- Outgoing mail via Graph (app-only; reuses the OneDrive app registration) ----
+def mail_ready() -> bool:
+    """True when the Graph app + a sender mailbox (USER_ID) are configured. Sending
+    additionally needs the Mail.Send application permission granted on the Azure app."""
+    return bool(TENANT_ID and CLIENT_ID and CLIENT_SECRET and USER_ID)
+
+
+import base64 as _b64
+
+
+async def send_mail(to, subject: str, html: str, cc=None, attachments=None) -> tuple[bool, str]:
+    """Send an HTML email as the USER_ID mailbox via Graph /sendMail. `to`/`cc` may be a
+    string, a comma/semicolon list, or a list. `attachments` is a list of
+    (filename, bytes, mime) tuples. Returns (ok, detail). Never raises."""
+    import re as _re
+
+    def _addrs(v):
+        if not v:
+            return []
+        items = v if isinstance(v, (list, tuple)) else _re.split(r"[;,]", str(v))
+        return [{"emailAddress": {"address": x.strip()}} for x in items if (x or "").strip()]
+
+    to_r = _addrs(to)
+    if not to_r:
+        return False, "No To address"
+    cc_r = _addrs(cc)
+    msg = {
+        "subject": subject,
+        "body": {"contentType": "HTML", "content": html},
+        "toRecipients": to_r,
+    }
+    if cc_r:
+        msg["ccRecipients"] = cc_r
+    if attachments:
+        msg["attachments"] = [{
+            "@odata.type": "#microsoft.graph.fileAttachment",
+            "name": fn,
+            "contentType": mime or "application/octet-stream",
+            "contentBytes": _b64.b64encode(data).decode("ascii"),
+        } for fn, data, mime in attachments]
+    try:
+        token = await get_token()
+    except Exception as e:  # noqa: BLE001
+        return False, f"Graph token error: {str(e)[:150]}"
+    url = f"{_GRAPH}/users/{quote(USER_ID)}/sendMail"
+    try:
+        async with httpx.AsyncClient(timeout=60) as c:
+            r = await c.post(url, headers={"Authorization": f"Bearer {token}",
+                                           "Content-Type": "application/json"},
+                             json={"message": msg, "saveToSentItems": True})
+    except Exception as e:  # noqa: BLE001
+        return False, f"Graph sendMail error: {type(e).__name__}: {str(e)[:120]}"
+    if r.status_code in (200, 202):
+        return True, "sent"
+    detail = ""
+    try:
+        detail = (r.json().get("error", {}) or {}).get("message", "")[:180]
+    except Exception:  # noqa: BLE001
+        detail = r.text[:180]
+    if r.status_code in (403, 401):
+        return False, ("Graph refused to send (grant the Mail.Send application permission to "
+                       f"the Azure app and admin-consent it). {detail}")
+    return False, f"Graph sendMail HTTP {r.status_code}: {detail}"
+
+
 # ---- Workbook table helpers (append rows to an existing OneDrive .xlsx) ----
 async def create_table(token: str, item_id: str, address: str, name: str = "",
                        has_headers: bool = True) -> tuple:

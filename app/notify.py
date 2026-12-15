@@ -153,6 +153,37 @@ def send_email_html(to: str, subject: str, html: str, text_fallback: str = "",
     return True, "sent"
 
 
+def mail_ready() -> bool:
+    """Any outgoing-mail route available: Microsoft Graph (the OneDrive app) or SMTP."""
+    try:
+        from . import graph
+        if graph.mail_ready():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return email_ready()
+
+
+async def send_html_async(to: str, subject: str, html: str, text_fallback: str = "",
+                          cc=None, attachments=None) -> tuple[bool, str]:
+    """Send an HTML email, preferring Microsoft Graph (reuses the OneDrive app — no SMTP
+    secret needed) and falling back to SMTP when configured. Returns (ok, detail)."""
+    graph = None
+    try:
+        from . import graph as _g
+        graph = _g
+    except Exception:  # noqa: BLE001
+        graph = None
+    if graph and graph.mail_ready():
+        ok, detail = await graph.send_mail(to, subject, html, cc=cc, attachments=attachments)
+        if ok or not email_ready():
+            return ok, detail
+    # SMTP fallback (also the path when Graph isn't configured)
+    if not email_ready():
+        return False, "Email not set up"
+    return send_email_html(to, subject, html, text_fallback, cc=cc, attachments=attachments)
+
+
 def send_email_image(to: str, subject: str, png_bytes: bytes, intro_html: str = "") -> tuple[bool, str]:
     """Send an email whose body is a PNG image shown inline (and attached). Returns (ok, detail)."""
     if not email_ready():

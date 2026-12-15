@@ -136,6 +136,105 @@ async def _handle_assets(cno: str, attachments: dict, photos: list) -> dict:
     return out
 
 
+def _image_pdf_page(label: str, img_bytes: bytes) -> Optional[bytes]:
+    """Render one Letter page with `label` at the top and the image scaled to fit."""
+    try:
+        import io as _io
+        from PIL import Image, ImageOps
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.utils import ImageReader
+        from reportlab.pdfgen import canvas as _canvas
+        im = Image.open(_io.BytesIO(img_bytes))
+        im = ImageOps.exif_transpose(im)
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        pw, ph = letter
+        m, top = 36, 54
+        buf = _io.BytesIO()
+        c = _canvas.Canvas(buf, pagesize=letter)
+        c.setFont("Helvetica-Bold", 12)
+        c.drawString(m, ph - 36, label)
+        c.setStrokeColorRGB(0.85, 0.88, 0.93)
+        c.line(m, ph - 42, pw - m, ph - 42)
+        avail_w, avail_h = pw - 2 * m, ph - top - m
+        iw, ih = im.size
+        scale = min(avail_w / iw, avail_h / ih)
+        dw, dh = iw * scale, ih * scale
+        x = (pw - dw) / 2
+        y = m + (avail_h - dh) / 2
+        c.drawImage(ImageReader(im), x, y, dw, dh, preserveAspectRatio=True, mask="auto")
+        c.showPage()
+        c.save()
+        return buf.getvalue()
+    except Exception as e:  # noqa: BLE001
+        print("[qc-img-pdf]", e)
+        return None
+
+
+async def _asset_pdf_pages(token, payload: dict) -> list:
+    """Download the complaint's uploaded files from OneDrive and return them as a list of
+    PDF byte-blobs (images rendered to a labelled page, PDFs passed through), in a sensible
+    order: Invoice, Test Certificate, PO, SO, then defect photos."""
+    assets = (payload or {}).get("assets") or {}
+    att = assets.get("attachments") or {}
+    photos = assets.get("photos") or []
+    jobs = []  # (label, path)
+    for key, label in (("invoice", "INVOICE"), ("tc", "TEST CERTIFICATE"),
+                       ("po", "PURCHASE ORDER"), ("so", "SALES ORDER")):
+        a = att.get(key)
+        if a and a.get("path"):
+            jobs.append((label, a["path"]))
+    for i, p in enumerate(photos):
+        if p:
+            jobs.append((f"DEFECT PHOTO {i + 1}", p))
+    out = []
+    for label, path in jobs:
+        try:
+            iid = await graph.get_item_id(token, path)
+            if not iid:
+                continue
+            raw = await graph.download_item(token, iid)
+            if not raw:
+                continue
+            if path.lower().endswith(".pdf") or raw[:5] == b"%PDF-":
+                out.append(raw)
+            else:
+                page = _image_pdf_page(label, raw)
+                if page:
+                    out.append(page)
+        except Exception as e:  # noqa: BLE001
+            print("[qc-asset-page]", path, e)
+    return out
+
+
+async def _full_complaint_pdf(rep: dict, token, payload: dict) -> bytes:
+    """The complaint report PDF with the uploaded invoice/TC/photos appended as pages."""
+    base = build_complaint_pdf(rep)
+    try:
+        extra = await _asset_pdf_pages(token, payload) if token else []
+    except Exception as e:  # noqa: BLE001
+        print("[qc-full-pdf]", e)
+        extra = []
+    if not extra:
+        return base
+    try:
+        import io as _io
+        from pypdf import PdfReader, PdfWriter
+        w = PdfWriter()
+        for blob in [base] + extra:
+            try:
+                for pg in PdfReader(_io.BytesIO(blob)).pages:
+                    w.add_page(pg)
+            except Exception as e:  # noqa: BLE001
+                print("[qc-merge-skip]", e)
+        buf = _io.BytesIO()
+        w.write(buf)
+        return buf.getvalue()
+    except Exception as e:  # noqa: BLE001
+        print("[qc-merge]", e)
+        return base
+
+
 async def _append_csv(token, row: dict):
     ex = await graph.read_text(token, CSV_PATH) or (
         "Complaint No,Source,Date,Filed By,Customer,Grade,Batch,Invoice,Qty (T),Mill,"
@@ -209,7 +308,8 @@ async def od_sync(cno: str, dedupe: bool = False) -> dict:
     path = f"{ONEDRIVE_BASE}/Complaints/PDF/{_safe(cno)}_Defect_Report.pdf"
     token = await st.run("OneDrive sign-in", graph.get_token())
     if token:
-        await st.run("PDF report", graph.upload_file(token, path, build_complaint_pdf(rep),
+        full_pdf = await _full_complaint_pdf(rep, token, payload)
+        await st.run("PDF report", graph.upload_file(token, path, full_pdf,
                                                      "application/pdf"))
         if "PDF report" in st.saved:
             await db.execute("UPDATE quality_complaints SET pdf_path=$1 WHERE complaint_no=$2", path, cno)
@@ -336,12 +436,13 @@ async def _send_complaint_mail(d: dict, email_cc: bool) -> dict:
         rep["qc_date"] = str(d.get("qc_date") or "")
         rep["invoice_date"] = str(d.get("invoice_date") or "")
         rep["assets"] = (payload or {}).get("assets", {})
-        pdf = build_complaint_pdf(rep)
+        token = await graph.get_token()
+        pdf = await _full_complaint_pdf(rep, token, payload or {})
         atts = [(f"{_safe(d['complaint_no'])}.pdf", pdf, "application/pdf")]
     except Exception:
         atts = None
-    ok, detail = notify.send_email_html(vendor_to, subject, _complaint_html(d),
-                                        cc=cc, attachments=atts)
+    ok, detail = await notify.send_html_async(vendor_to, subject, _complaint_html(d),
+                                              cc=cc, attachments=atts)
     return {"ok": ok, "detail": detail, "to": vendor_to, "cc": cc}
 
 
@@ -578,7 +679,11 @@ async def qc_pdf(complaint_no: str = Query(...), emp: dict = Depends(require_emp
     rep["qc_date"] = str(d.get("qc_date") or "")
     rep["invoice_date"] = str(d.get("invoice_date") or "")
     rep["assets"] = (payload or {}).get("assets", {})
-    pdf = build_complaint_pdf(rep)
+    try:
+        token = await graph.get_token()
+    except Exception:
+        token = None
+    pdf = await _full_complaint_pdf(rep, token, payload or {})
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{_safe(complaint_no)}.pdf"',
                              "Cache-Control": "no-store"})
