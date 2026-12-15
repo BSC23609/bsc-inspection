@@ -76,6 +76,31 @@ async def graph_health(token: str = Query(default=""), alert: int = Query(defaul
                         content={"ok": False, "checked_at": checked, "error": detail, "identity": ident})
 
 
+@router.get("/mail-test")
+async def mail_test(token: str = Query(default=""), to: str = Query(default=""),
+                    emp: Optional[dict] = Depends(current_employee)):
+    """Send a one-off test email to confirm outgoing mail works (and that the Azure app has
+    the Mail.Send permission). Defaults to the OneDrive owner mailbox, so no external party
+    is contacted. Admin session or ?token=AGENT_TOKEN. Returns {ok, route, detail}."""
+    if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+        raise HTTPException(403, "Admins only")
+    from .. import notify
+    dest = (to or USER_ID or "").strip()
+    route = "graph" if graph.mail_ready() else ("smtp" if notify.email_ready() else "none")
+    if route == "none":
+        return JSONResponse(status_code=503, content={
+            "ok": False, "route": "none",
+            "detail": "No mail route configured (neither Microsoft Graph nor SMTP)."})
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    ok, detail = await notify.send_html_async(
+        dest, "QMS mail test",
+        f"<p>This is a QMS outgoing-mail test.</p><p>Route tried first: <b>{route}</b><br>"
+        f"Sent (UTC): {stamp}</p>")
+    code = 200 if ok else 503
+    return JSONResponse(status_code=code,
+                        content={"ok": ok, "route": route, "to": dest, "detail": detail})
+
+
 @router.get("/inspection-counts")
 async def inspection_counts(token: str = Query(default=""),
                             emp: Optional[dict] = Depends(current_employee)):
