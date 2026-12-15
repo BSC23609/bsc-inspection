@@ -1,10 +1,16 @@
 name: Maintenance log to OneDrive
 
-# Once a day, regenerate the Maintenance Log / Machine History Card workbook from
-# the app's data and save it to OneDrive. 13:30 UTC = 7:00 PM IST.
+# Regenerate the Maintenance Log / Machine History Card workbook from the app's data
+# and save it to OneDrive. GitHub cron is UTC.
+#  - 08:30 UTC = 2:00 PM IST  : midday refresh so the day's completions show, not just
+#                               last night's snapshot.
+#  - 13:45 UTC = 7:15 PM IST  : final snapshot, taken AFTER the 7:05 PM daily-close
+#                               (maint-daily-close runs at 13:35 UTC) so the end-of-day
+#                               log reflects the finalized day.
 on:
   schedule:
-    - cron: '30 13 * * *'
+    - cron: '30 8 * * *'
+    - cron: '45 13 * * *'
   workflow_dispatch: {}
 
 jobs:
