@@ -627,3 +627,5 @@ async def delete_table_row(token: str, item_id: str, table: str, index: int) -> 
     if r.status_code >= 300:
         raise RuntimeError(f"row delete index={index} failed ({r.status_code}): {r.text[:200]}")
     return True
+
+# redeploy: flush Graph token cache after Mail.Send grant (2026-12-15T08:16Z)
