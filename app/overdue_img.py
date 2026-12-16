@@ -389,3 +389,66 @@ def build_weekly_incomplete_png(week_range, rows):
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
+
+
+def build_incomplete_chart_png(week_range, by_machine: dict):
+    """Horizontal bar chart (PNG) of incomplete daily-PM count per machine for the week.
+    by_machine: {machine_code_or_name: count}. Pure Pillow, matches the report palette."""
+    import io
+    items = sorted(by_machine.items(), key=lambda kv: (-kv[1], str(kv[0])))[:14]
+    f_title = _font(bold=True, size=28)
+    f_sub = _font(bold=False, size=19)
+    f_lab = _font(bold=True, size=18)
+    f_val = _font(bold=True, size=18)
+    f_empty = _font(bold=True, size=22)
+
+    MARG = 28
+    lab_w = 210          # machine-label column
+    bar_max = 560        # max bar pixel length
+    val_w = 70
+    W = MARG * 2 + lab_w + bar_max + val_w
+    row_h = 40
+    top = MARG + 96
+    H = top + (max(1, len(items)) * row_h) + MARG + 10
+
+    img = Image.new("RGB", (W, H), WHITE)
+    d = ImageDraw.Draw(img)
+
+    # header band
+    y = MARG
+    logo_w = 0
+    try:
+        if os.path.exists(_LOGO):
+            logo = Image.open(_LOGO).convert("RGBA")
+            lw = 140; lh = int(logo.height * lw / logo.width)
+            logo = logo.resize((lw, lh)); img.paste(logo, (MARG, y), logo); logo_w = lw + 16
+    except Exception:
+        logo_w = 0
+    d.text((MARG + logo_w, y + 2), "INCOMPLETE PM BY MACHINE", font=f_title, fill=NAVY)
+    d.text((MARG + logo_w, y + 40), f"Daily PM not completed  |  {week_range}", font=f_sub, fill=MUT)
+    d.line([MARG, top - 14, W - MARG, top - 14], fill=LINEC, width=2)
+
+    if not items:
+        d.rectangle([MARG, top, W - MARG, top + 60], fill=(233, 249, 241))
+        d.text((MARG + 16, top + 16), "All daily PM checks completed this week.",
+               font=f_empty, fill=(10, 125, 85))
+        buf = io.BytesIO(); img.save(buf, format="PNG"); return buf.getvalue()
+
+    mx = max(v for _k, v in items) or 1
+    y = top
+    for i, (name, cnt) in enumerate(items):
+        cy = y + row_h // 2
+        lab = (str(name) or "-").strip() or "-"
+        if len(lab) > 22:
+            lab = lab[:21] + "…"
+        d.text((MARG, cy - 9), lab, font=f_lab, fill=DARK)
+        bx = MARG + lab_w
+        blen = max(6, int(bar_max * cnt / mx))
+        # track + bar
+        d.rounded_rectangle([bx, cy - 12, bx + bar_max, cy + 12], radius=6, fill=SOFT)
+        col = RED if cnt >= max(3, mx * 0.66) else (AMBER if cnt >= max(2, mx * 0.33) else NAVY)
+        d.rounded_rectangle([bx, cy - 12, bx + blen, cy + 12], radius=6, fill=col)
+        d.text((bx + bar_max + 14, cy - 9), str(cnt), font=f_val, fill=col)
+        y += row_h
+
+    buf = io.BytesIO(); img.save(buf, format="PNG"); return buf.getvalue()

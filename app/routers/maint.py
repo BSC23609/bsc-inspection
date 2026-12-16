@@ -6586,6 +6586,123 @@ async def weekly_incomplete_png(token: str = Query(default=""), days: int = Quer
                              "Content-Disposition": "inline; filename=weekly-incomplete.png"})
 
 
+# =======================================================================
+#  DASHBOARD: Weekly Incomplete Status module + image report
+#  Session-gated (any logged-in employee) versions of the weekly-incomplete
+#  data and images, so the maintenance dashboard can show them inline without
+#  exposing the public OVERDUE_IMG_TOKEN. Pure reads — nothing is sent.
+# =======================================================================
+@router.get("/dashboard/weekly-incomplete")
+async def dashboard_weekly_incomplete(days: int = Query(default=7),
+                                      emp: dict = Depends(require_employee)):
+    """Weekly incomplete daily-PM data for the dashboard module: the week range, the
+    incomplete count, per-machine and per-day breakdowns, the rows, and recent
+    breakdown job photos (for the image report). Read-only; sends nothing."""
+    await ensure_tables()
+    await _ensure_absent_table()
+    data = await _weekly_incomplete_data(int(days))
+    rows = data["rows"]
+    bym, byd = {}, {}
+    for r in rows:
+        k = (r.get("code") or r.get("machine") or "—")
+        bym[k] = bym.get(k, 0) + 1
+        byd[r["date"]] = byd.get(r["date"], 0) + 1
+    by_machine = sorted([{"label": k, "count": v} for k, v in bym.items()],
+                        key=lambda x: -x["count"])
+    by_day = [{"date": k, "count": byd[k]} for k in sorted(byd)]
+    # recent breakdown job photos (last 30 days) for the image-report gallery
+    photos = []
+    try:
+        prows = await db.fetch(
+            "SELECT b.id, COALESCE(a.code,'') code, COALESCE(a.name,'') name, "
+            "b.problem, b.raised_at, b.photos "
+            "FROM maint_breakdowns b LEFT JOIN maint_assets a ON a.id=b.asset_id "
+            "WHERE b.photos IS NOT NULL AND b.raised_at > now() - interval '30 days' "
+            "ORDER BY b.raised_at DESC LIMIT 20")
+        for r in prows:
+            ph = r["photos"]
+            if isinstance(ph, str):
+                try:
+                    ph = json.loads(ph)
+                except Exception:
+                    ph = []
+            for idx in range(len(ph or [])):
+                photos.append({"bid": int(r["id"]), "idx": idx,
+                               "code": r["code"], "name": r["name"],
+                               "problem": (r["problem"] or "")[:90],
+                               "raised_at": str(r["raised_at"])})
+        photos = photos[:16]
+    except Exception as e:
+        print("[maint wi photos]", e)
+    return _json({"range": data["range"], "count": len(rows), "days": int(days),
+                  "machines": data["machines"], "rows": rows[:200],
+                  "by_machine": by_machine, "by_day": by_day, "photos": photos})
+
+
+@router.get("/dashboard/weekly-incomplete.png")
+async def dashboard_weekly_incomplete_png(days: int = Query(default=7),
+                                          emp: dict = Depends(require_employee)):
+    """Session-gated PNG of the weekly incomplete table (the exact image the Saturday
+    report sends), for inline display on the dashboard."""
+    await ensure_tables()
+    await _ensure_absent_table()
+    data = await _weekly_incomplete_data(int(days))
+    from .. import overdue_img
+    png = overdue_img.build_weekly_incomplete_png(data["range"], data["rows"])
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "no-store, max-age=0"})
+
+
+@router.get("/dashboard/weekly-incomplete-chart.png")
+async def dashboard_weekly_incomplete_chart(days: int = Query(default=7),
+                                            emp: dict = Depends(require_employee)):
+    """Session-gated PNG bar chart of incomplete daily-PM count per machine for the week."""
+    await ensure_tables()
+    await _ensure_absent_table()
+    data = await _weekly_incomplete_data(int(days))
+    bym = {}
+    for r in data["rows"]:
+        k = (r.get("code") or r.get("machine") or "—")
+        bym[k] = bym.get(k, 0) + 1
+    from .. import overdue_img
+    png = overdue_img.build_incomplete_chart_png(data["range"], bym)
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "no-store, max-age=0"})
+
+
+@router.get("/breakdown/photo")
+async def breakdown_photo(bid: int = Query(...), idx: int = Query(default=0),
+                          emp: dict = Depends(require_employee)):
+    """Stream one breakdown job photo (by breakdown id + index) from OneDrive, so the
+    dashboard image report can show the attached photos. Session-gated, read-only."""
+    row = await db.fetchrow("SELECT photos FROM maint_breakdowns WHERE id=$1", int(bid))
+    if not row:
+        raise HTTPException(404, "not found")
+    ph = row["photos"]
+    if isinstance(ph, str):
+        try:
+            ph = json.loads(ph)
+        except Exception:
+            ph = []
+    if not ph or int(idx) < 0 or int(idx) >= len(ph):
+        raise HTTPException(404, "no photo")
+    path = ph[int(idx)]
+    raw = None
+    try:
+        token = await graph.get_token()
+        iid = await graph.get_item_id(token, path)
+        if iid:
+            raw = await graph.download_item(token, iid)
+    except Exception as e:
+        print("[maint bd photo]", e)
+    if not raw:
+        raise HTTPException(404, "unavailable")
+    ext = str(path).lower().rsplit(".", 1)[-1]
+    ct = "image/png" if ext == "png" else "image/webp" if ext == "webp" else "image/jpeg"
+    return Response(content=raw, media_type=ct,
+                    headers={"Cache-Control": "private, max-age=300"})
+
+
 @router.get("/board-debug")
 async def board_debug(token: str = Query(default="")):
     """Read-only diagnostic for the daily-overdue classification. Open
