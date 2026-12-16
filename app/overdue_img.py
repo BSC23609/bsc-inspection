@@ -452,3 +452,103 @@ def build_incomplete_chart_png(week_range, by_machine: dict):
         y += row_h
 
     buf = io.BytesIO(); img.save(buf, format="PNG"); return buf.getvalue()
+
+
+def build_coverage_incomplete_png(range_label, streams, items):
+    """Weekly incomplete-inspections image report: per-stream coverage bars + the list of
+    SAP receipts/production/dispatches with no matching inspection.
+      streams: [{label,total,inspected,incomplete,coverage_pct}]
+      items:   [{date,stream,ref,detail}]  (the not-inspected rows)"""
+    import io
+    f_title = _font(bold=True, size=30)
+    f_sub = _font(bold=False, size=19)
+    f_sh = _font(bold=True, size=19)
+    f_lab = _font(bold=True, size=18)
+    f_small = _font(bold=False, size=16)
+    f_hdr = _font(bold=True, size=17)
+    f_cell = _font(bold=False, size=16)
+    f_cell_b = _font(bold=True, size=16)
+
+    MARG = 28
+    W = 980
+    # ---- geometry ----
+    top = MARG + 92
+    seg_h = 46
+    seg_y = top + 30
+    seg_block = len(streams) * seg_h + 44
+    # table
+    TCOLS = [("date", "Date", 120), ("stream", "Stream", 150), ("ref", "Coil / SO", 230),
+             ("detail", "Supplier / Customer", 300)]
+    table_w = sum(c[2] for c in TCOLS)
+    rowh = 34
+    shown = items[:22]
+    tbl_y = seg_y + seg_block + 16
+    tbl_block = 30 + ROWH_HDR + (max(1, len(shown)) * rowh) + 20
+    H = tbl_y + tbl_block + MARG
+
+    img = Image.new("RGB", (W, H), WHITE)
+    d = ImageDraw.Draw(img)
+
+    # header
+    y = MARG
+    logo_w = 0
+    try:
+        if os.path.exists(_LOGO):
+            logo = Image.open(_LOGO).convert("RGBA")
+            lw = 150; lh = int(logo.height * lw / logo.width)
+            logo = logo.resize((lw, lh)); img.paste(logo, (MARG, y), logo); logo_w = lw + 18
+    except Exception:
+        logo_w = 0
+    d.text((MARG + logo_w, y + 2), "WEEKLY INCOMPLETE INSPECTIONS", font=f_title, fill=NAVY)
+    total_inc = sum(int(s.get("incomplete", 0)) for s in streams)
+    d.text((MARG + logo_w, y + 44), f"Not inspected  |  {range_label}  |  {total_inc} gap(s)",
+           font=f_sub, fill=MUT)
+
+    # per-stream coverage bars
+    d.text((MARG, top + 2), "COVERAGE BY STAGE", font=f_sh, fill=DARK)
+    bar_x = MARG + 205
+    bar_w = W - bar_x - 230
+    yy = seg_y
+    for s in streams:
+        cy = yy + seg_h // 2
+        d.text((MARG, cy - 10), str(s.get("label", "")), font=f_lab, fill=DARK)
+        tot = max(1, int(s.get("total", 0)))
+        insp = int(s.get("inspected", 0))
+        pct = s.get("coverage_pct", 0)
+        d.rounded_rectangle([bar_x, cy - 12, bar_x + bar_w, cy + 12], radius=6, fill=SOFT)
+        fillw = int(bar_w * insp / tot)
+        col = (10, 125, 85) if pct >= 99.9 else (AMBER if pct >= 80 else RED)
+        if fillw > 0:
+            d.rounded_rectangle([bar_x, cy - 12, bar_x + max(6, fillw), cy + 12], radius=6, fill=col)
+        inc = int(s.get("incomplete", 0))
+        d.text((bar_x + bar_w + 14, cy - 10),
+               f"{insp}/{s.get('total',0)}  ·  {inc} left", font=f_small, fill=col)
+        yy += seg_h
+
+    # incomplete items table
+    d.text((MARG, tbl_y - 2), "NOT-INSPECTED ITEMS", font=f_sh, fill=DARK)
+    ty = tbl_y + 30
+    x = MARG
+    d.rectangle([MARG, ty, MARG + table_w, ty + ROWH_HDR], fill=NAVY)
+    for key, hdr, w in TCOLS:
+        d.text((x + PAD, ty + 10), hdr, font=f_hdr, fill=WHITE)
+        x += w
+    ty += ROWH_HDR
+    if not shown:
+        d.rectangle([MARG, ty, MARG + table_w, ty + rowh], fill=(233, 249, 241))
+        d.text((MARG + PAD, ty + 8), "All receipts, production and dispatches were inspected.",
+               font=f_cell_b, fill=(10, 125, 85))
+    else:
+        for i, it in enumerate(shown):
+            bg = WHITE if i % 2 == 0 else SOFT
+            d.rectangle([MARG, ty, MARG + table_w, ty + rowh], fill=bg)
+            x = MARG
+            for key, hdr, w in TCOLS:
+                val = str(it.get(key, "") or "-")
+                if len(val) > int(w / 8.4):
+                    val = val[:int(w / 8.4) - 1] + "…"
+                d.text((x + PAD, ty + 8), val, font=f_cell, fill=DARK)
+                x += w
+            d.line([MARG, ty + rowh, MARG + table_w, ty + rowh], fill=LINEC, width=1)
+            ty += rowh
+    buf = io.BytesIO(); img.save(buf, format="PNG"); return buf.getvalue()

@@ -15,11 +15,11 @@ Admin or ?token=AGENT_TOKEN. Read-only; never writes to SAP or QMS.
 import asyncio
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Query, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .. import db, graph, odsync
 from .. import insp_data as idata
@@ -172,6 +172,104 @@ def _reconcile_coils(sap_rows, coil_field, date_field, qms_keys, extra=()):
     return {"total": total, "inspected": done, "missing_count": len(missing),
             "coverage_pct": round(100.0 * done / total, 1) if total else 100.0,
             "missing": missing}
+
+
+async def _weekly_incomplete_inspection(days: int) -> dict:
+    """Compact coverage for the last `days`: per-stage total/inspected/incomplete plus the
+    flat list of not-inspected SAP items. Reuses the same reconciliation as /coverage/data."""
+    d2 = datetime.now(IST).date()
+    d1 = d2 - timedelta(days=max(1, int(days)) - 1)
+    s1, s2 = d1.isoformat(), d2.isoformat()
+    inward_all = [r for r in await idata.inward() if _in_range(r.get("GRPODate"), s1, s2)]
+    prod = [r for r in await idata.production() if _in_range(r.get("ProdDate"), s1, s2)]
+    disp = [r for r in await idata.dispatch() if _in_range(r.get("DispatchDate"), s1, s2)]
+    inward = [r for r in inward_all if idata.is_coil_desc(r.get("Descr", ""))]
+    for r in inward:
+        dd = idata.parse_dims(r.get("Descr", "")); r["thk"], r["wid"] = dd["thk"], dd["wid"]
+    for r in prod:
+        dd = idata.parse_dims(r.get("OutDescr") or r.get("InDescr") or "")
+        r["thk"], r["wid"], r["len"] = dd["thk"], dd["wid"], dd["len"]
+    (inward_keys, _mi), (ctl_keys, _mc), (shear_keys, _ms), pdi_sos = await asyncio.gather(
+        _inward_keys(s1, s2, True), _ctl_keys(s1, s2, True),
+        _shearing_keys(s1, s2, True), _pdi_sos(s1, s2))
+    s_inward = _reconcile_coils(inward, "CoilNo", "GRPODate", inward_keys,
+                                extra=("thk", "wid", "ItemGroup", "Supplier"))
+    s_ctl = _reconcile_coils([r for r in prod if r.get("Process") == "CTL"],
+                             "CoilNo", "ProdDate", ctl_keys, extra=("thk", "wid", "len", "MachCode", "Grade"))
+    s_shear = _reconcile_coils([r for r in prod if r.get("Process") == "Shearing"],
+                               "CoilNo", "ProdDate", shear_keys, extra=("thk", "wid", "MachCode", "Grade"))
+    so_seen = {}
+    for r in [x for x in disp if x.get("Customer") == "Wheels India"]:
+        so = idata.so_key(r.get("SO_No"))
+        if not so:
+            continue
+        rec = {"so": (r.get("SO_No") or "").strip(), "customer": r.get("Customer", ""),
+               "date": (r.get("DispatchDate") or "")[:10]}
+        g = so_seen.get(so)
+        if not g or rec["date"] < g["date"]:
+            so_seen[so] = rec
+    pd_missing = [v for k, v in so_seen.items() if k not in pdi_sos]
+    pd_done = len(so_seen) - len(pd_missing)
+    s_pre = {"total": len(so_seen), "inspected": pd_done, "missing_count": len(pd_missing),
+             "coverage_pct": round(100.0 * pd_done / len(so_seen), 1) if so_seen else 100.0,
+             "missing": sorted(pd_missing, key=lambda r: r["date"])}
+
+    def stream(key, label, s):
+        return {"key": key, "label": label, "total": s["total"], "inspected": s["inspected"],
+                "incomplete": s["missing_count"], "coverage_pct": s["coverage_pct"],
+                "missing": s["missing"]}
+    streams = [stream("inward", "Coil Inward", s_inward),
+               stream("ctl", "CTL Quality", s_ctl),
+               stream("shearing", "Shearing", s_shear),
+               stream("predispatch", "Pre-Delivery", s_pre)]
+    # flat not-inspected list for the table/image
+    items = []
+    for s in streams[:3]:
+        for m in s["missing"]:
+            dim = ""
+            if m.get("thk") and m.get("wid"):
+                dim = f"{m.get('thk')}×{m.get('wid')}" + (f"×{m.get('len')}" if m.get("len") else "")
+            items.append({"date": m.get("date", ""), "stream": s["label"],
+                          "ref": m.get("coil", ""),
+                          "detail": (m.get("Supplier") or m.get("Grade") or m.get("MachCode") or dim or "")})
+    for m in s_pre["missing"]:
+        items.append({"date": m.get("date", ""), "stream": "Pre-Delivery (PDI)",
+                      "ref": m.get("so", ""), "detail": m.get("customer", "")})
+    items.sort(key=lambda r: (r["date"], r["stream"]))
+    return {"range": f"{d1.strftime('%d-%m-%Y')} to {d2.strftime('%d-%m-%Y')}",
+            "days": int(days), "streams": streams, "items": items,
+            "total_incomplete": sum(s["incomplete"] for s in streams)}
+
+
+@router.get("/coverage/weekly")
+async def coverage_weekly(request: Request, token: str = Query(default=""),
+                          days: int = Query(default=7)):
+    """Weekly incomplete-inspections summary for the dashboard module (coverage gaps for the
+    last `days`). Admin session or ?token=AGENT_TOKEN. Read-only."""
+    await _gate(request, token)
+    if not idata.is_configured():
+        raise HTTPException(503, "SAP feed not configured")
+    data = await _weekly_incomplete_inspection(int(days))
+    out = dict(data)
+    out["items"] = out["items"][:200]
+    for s in out["streams"]:
+        s = s.pop("missing", None)
+    return _json(out)
+
+
+@router.get("/coverage/weekly.png")
+async def coverage_weekly_png(request: Request, token: str = Query(default=""),
+                              days: int = Query(default=7)):
+    """PNG image report of the weekly incomplete inspections (coverage bars + not-inspected
+    list), for inline display and sharing. Admin session or ?token=AGENT_TOKEN."""
+    await _gate(request, token)
+    if not idata.is_configured():
+        raise HTTPException(503, "SAP feed not configured")
+    data = await _weekly_incomplete_inspection(int(days))
+    from .. import overdue_img
+    png = overdue_img.build_coverage_incomplete_png(data["range"], data["streams"], data["items"])
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "no-store, max-age=0"})
 
 
 @router.get("/coverage/data")
