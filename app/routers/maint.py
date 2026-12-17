@@ -7277,7 +7277,17 @@ async def run_reminders(token: str = Query(default=""), dry: int = Query(default
                                    f"skipped: outside 09:00–19:00 IST window (now {now_ist.strftime('%H:%M')} IST)"}],
                       "window_blocked": True,
                       "counts": {"sent": 0, "skipped": 1}})
-    return _json(await _run_reminders(dry=bool(dry), kind=k))
+    res = await _run_reminders(dry=bool(dry), kind=k)
+    # Calibration & Lifting weekly due digest rides on this hourly ping (it sends only
+    # once a week, Monday from 10:00 IST - see app/routers/calib.py).
+    if not bool(dry):
+        try:
+            from . import calib as _calib
+            res = dict(res) if isinstance(res, dict) else {"maint": res}
+            res["calibration"] = await _calib.send_reminder()
+        except Exception as e:
+            print("[calib-weekly]", e)
+    return _json(res)
 
 
 async def _board_png_rows():

@@ -1,0 +1,313 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Calibration &amp; Lifting · {{ app_name }}{% endblock %}
+{% block tb_title %}Calibration &amp; Lifting{% endblock %}
+{% block content %}
+<div class="acc-steel">
+<style>
+.cl-tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.cl-tabs button{border:1px solid var(--line-2);background:#fff;color:var(--ink-2);border-radius:22px;padding:8px 16px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit}
+.cl-tabs button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.cl-tabs button b{display:inline-block;margin-left:6px;background:#eef2f7;color:var(--ink-2);border-radius:10px;padding:0 7px;font-size:11px}
+.cl-tabs button.on b{background:rgba(255,255,255,.22);color:#fff}
+.cl-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.cl-bar input,.cl-bar select{padding:8px 11px;border:1px solid var(--line-2);border-radius:9px;font-size:13px;font-family:inherit;background:#fff}
+.cl-bar input{flex:1;min-width:200px;width:auto}
+.cl-bar select{width:auto;flex:0 0 auto}
+.cl-bar .sp{flex:1}
+.cl-b{border:1px solid var(--line-2);background:#fff;color:var(--acc-ink);border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-family:inherit;text-decoration:none}
+.cl-b:hover{border-color:var(--acc)}
+.cl-b.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.cl-b.x{color:#a52a2e}
+.cl-b.sm{padding:3px 8px;font-size:11.5px}
+.st{display:inline-block;font-size:10.5px;font-weight:700;border-radius:20px;padding:2px 9px;white-space:nowrap}
+.st.ok{background:#e3f6ee;color:#0a7d55}.st.due{background:#fff3e0;color:#9a6a1a}
+.st.overdue{background:#fdecec;color:#c23438}.st.nodate{background:#eef1f5;color:#6b7a90}
+table.dgrid td .acts{display:flex;gap:4px;flex-wrap:wrap}
+.cl-docs{display:flex;flex-direction:column;gap:8px}
+.cl-doc{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#fff;border:1px solid var(--line-2);border-radius:10px;padding:10px 12px}
+.cl-doc .nm{flex:1;min-width:200px}
+.cl-doc .nm b{display:block;font-size:13px;color:var(--ink)}
+.cl-doc .nm small{color:var(--muted);font-size:11.5px}
+.cl-grp{font-size:12px;font-weight:700;color:var(--acc-ink);margin:14px 0 8px;text-transform:uppercase;letter-spacing:.4px}
+.cl-scrim{position:fixed;inset:0;background:rgba(15,25,40,.45);display:none;align-items:flex-start;justify-content:center;z-index:200;overflow:auto;padding:40px 12px}
+.cl-scrim.on{display:flex}
+.cl-modal{background:#fff;border-radius:14px;width:100%;max-width:720px;box-shadow:0 20px 50px rgba(0,0,0,.25)}
+.cl-modal .mh{padding:14px 18px;border-bottom:1px solid var(--line);font-weight:700;font-size:15px;display:flex;justify-content:space-between;align-items:center}
+.cl-modal .mb{padding:16px 18px}
+.cl-modal .mf{padding:12px 18px;border-top:1px solid var(--line);display:flex;justify-content:flex-end;gap:8px}
+.cl-f{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+@media(max-width:620px){.cl-f{grid-template-columns:1fr}}
+.cl-f .w2{grid-column:span 2}.cl-f .w3{grid-column:1/-1}
+@media(max-width:620px){.cl-f .w2{grid-column:auto}}
+.cl-f label{display:block;font-size:12px;font-weight:500;color:var(--ink-2);margin-bottom:5px}
+.cl-f input,.cl-f select,.cl-f textarea{width:100%;padding:8px 10px;border:1px solid var(--line-2);border-radius:8px;font-size:13px;font-family:inherit;box-sizing:border-box;background:#fff}
+.cl-f .hint{font-size:11.5px;color:var(--muted);margin-top:4px}
+.cl-f .rq{color:#e5484d}
+.cl-staff{max-height:260px;overflow:auto;border:1px solid var(--line-2);border-radius:9px;padding:6px 10px;background:#fff}
+.cl-staff label{display:flex;gap:9px;align-items:center;padding:5px 0;font-size:13px;color:var(--ink);cursor:pointer;margin:0}
+.cl-staff label small{color:var(--muted)}
+.cl-staff input{width:auto}
+.cl-note{background:var(--blue-soft,#e4f1fb);border:1px solid #b9dcf3;border-radius:10px;padding:11px 13px;font-size:12.5px;color:var(--blue-ink,#00537f);line-height:1.55;margin-bottom:14px}
+.cl-note pre{white-space:pre-wrap;background:#fff;border:1px solid #cfe3f2;border-radius:8px;padding:9px 11px;margin:8px 0 0;font-size:12px;color:#1e1d1d;font-family:inherit}
+.cl-log td{font-size:11px}
+</style>
+
+<div class="page-head"><h1>Calibration &amp; Lifting</h1>
+<p>Calibration register for measuring instruments (IMTE) and the yearly inspection register for lifting machines. Items due within 30 days, or overdue, are sent to PDQC by mail and to Kannan and HR on WhatsApp every Monday until they are done.</p></div>
+
+<div class="kpis">
+  <div class="kpi"><span class="ki">{{ icon('gauge',20) }}</span><div><div class="k-lab">Total items</div><div class="k-val tnum" id="k_all">–</div></div></div>
+  <div class="kpi"><span class="ki">{{ icon('clock',20) }}</span><div><div class="k-lab">Due in 30 days</div><div class="k-val tnum" id="k_due">–</div></div></div>
+  <div class="kpi"><span class="ki">{{ icon('warn',20) }}</span><div><div class="k-lab">Overdue</div><div class="k-val tnum" id="k_od">–</div></div></div>
+  <div class="kpi"><span class="ki">{{ icon('calendar',20) }}</span><div><div class="k-lab">Next due</div><div class="k-val tnum" id="k_next" style="font-size:17px">–</div></div></div>
+</div>
+
+<div class="cl-tabs" id="cl_tabs">
+  <button data-t="Calibration" class="on" onclick="clTab('Calibration')">Calibration (IMTE)<b id="t_cal">0</b></button>
+  <button data-t="Lifting" onclick="clTab('Lifting')">Lifting machines<b id="t_lift">0</b></button>
+  <button data-t="Reports" onclick="clTab('Reports')">Reports<b id="t_docs">0</b></button>
+  {% if emp.is_admin %}<button data-t="Reminders" onclick="clTab('Reminders')">Reminders</button>{% endif %}
+</div>
+
+<!-- ============ registers ============ -->
+<div class="panel" id="p_reg"><div class="panel-body">
+  <div class="cl-bar">
+    <input id="cl_q" placeholder="Search description / code / location…" oninput="clRender()">
+    <select id="cl_st" onchange="clRender()">
+      <option value="">All status</option><option value="overdue">Overdue</option>
+      <option value="due">Due in 30 days</option><option value="ok">OK</option><option value="nodate">No date</option>
+    </select>
+    {% if emp.is_admin %}<button class="cl-b pri" onclick="clEdit(0)">{{ icon('plus',15) }} Add item</button>{% endif %}
+  </div>
+  <div class="dgrid-wrap" id="cl_rows"><div class="empty">Loading…</div></div>
+</div></div>
+
+<!-- ============ reports ============ -->
+<div class="panel" id="p_docs" style="display:none"><div class="panel-body">
+  {% if emp.is_admin %}
+  <div class="cl-f" style="margin-bottom:14px">
+    <div><label>Register</label><select id="d_cat"><option>Calibration</option><option>Lifting</option></select></div>
+    <div class="w2"><label>Title</label><input id="d_title" placeholder="e.g. Calibration certificate MI-007 / Lifting inspection list 2027-28"></div>
+    <div class="w3"><label>File (photo, PDF or Excel, max 4 MB)</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><input type="file" id="d_file" accept="image/*,application/pdf,.xlsx,.xls,.doc,.docx" style="flex:1">
+      <button class="cl-b pri" id="d_btn" onclick="clUploadDoc()">{{ icon('file',15) }} Upload report</button></div></div>
+  </div>
+  {% endif %}
+  <div id="cl_docs"><div class="empty">Loading…</div></div>
+</div></div>
+
+<!-- ============ reminders (admin) ============ -->
+{% if emp.is_admin %}
+<div class="panel" id="p_rem" style="display:none"><div class="panel-body">
+  <div class="cl-note" id="cl_tpl_note"></div>
+  <div class="cl-f">
+    <div class="w3"><label><input type="checkbox" id="r_on" style="width:auto;margin-right:6px"> Send the weekly reminder (every Monday from 10:00 AM)</label></div>
+    <div class="w3"><label>E-mail to (PDQC)</label><input id="r_email" placeholder="pdqc@bharatsteels.in">
+      <div class="hint">Separate more addresses with a comma.</div></div>
+    <div class="w3"><label>WhatsApp to (staff)</label>
+      <input id="r_sq" placeholder="Search staff…" oninput="clStaffRender()" style="margin-bottom:6px">
+      <div class="cl-staff" id="r_staff"></div>
+      <div class="hint">Tick Kannan and the HR person. Their mobile number comes from the Users list.</div></div>
+    <div class="w3"><label>Other WhatsApp numbers <span style="color:var(--muted);font-weight:400">(optional)</span></label>
+      <textarea id="r_extra" rows="2" placeholder="Name=9876543210, one per line"></textarea></div>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin:14px 0">
+    <button class="cl-b pri" onclick="clSaveSettings()">Save</button>
+    <button class="cl-b" onclick="clNotify(1)">Preview (send nothing)</button>
+    <button class="cl-b" onclick="clNotify(0)">Send reminder now</button>
+  </div>
+  <div id="r_result" class="cl-note" style="display:none"></div>
+  <div class="cl-grp">Sent log</div>
+  <div class="dgrid-wrap cl-log" id="r_log"></div>
+</div></div>
+{% endif %}
+
+<!-- ============ modals ============ -->
+<div class="cl-scrim" id="m_item"><div class="cl-modal">
+  <div class="mh"><span id="m_item_t">Item</span><button class="cl-b sm" onclick="clClose('m_item')">✕</button></div>
+  <div class="mb"><div class="cl-f">
+    <input type="hidden" id="f_id">
+    <div><label>Register <span class="rq">*</span></label><select id="f_category" onchange="clFormMode()"><option>Calibration</option><option>Lifting</option></select></div>
+    <div><label>Sl. No.</label><input id="f_sl_no" type="number" placeholder="auto"></div>
+    <div><label>Location</label><input id="f_location"></div>
+    <div class="w2"><label>Description <span class="rq">*</span></label><input id="f_description"></div>
+    <div><label id="l_code">Code No.</label><input id="f_code"></div>
+    <div class="lift"><label>Make</label><input id="f_make"></div>
+    <div class="cal"><label>Range</label><input id="f_range_"></div>
+    <div class="cal"><label>Process tolerance</label><input id="f_tolerance"></div>
+    <div class="cal"><label>Parameter</label><input id="f_parameter"></div>
+    <div class="cal"><label>Least count</label><input id="f_least_count"></div>
+    <div class="cal"><label>Internal</label><input id="f_internal" placeholder="NIL"></div>
+    <div class="cal"><label>External</label><input id="f_external" placeholder="EXT."></div>
+    <div><label>Frequency</label><input id="f_frequency" placeholder="1 YEAR"></div>
+    <div><label id="l_last">Calibration date</label><input id="f_last_date" type="date"></div>
+    <div><label>Next due</label><input id="f_next_due" type="date"><div class="hint">Left empty: worked out from the date and frequency.</div></div>
+    <div class="w3"><label>Remarks</label><input id="f_remarks"></div>
+  </div></div>
+  <div class="mf"><button class="cl-b" onclick="clClose('m_item')">Cancel</button><button class="cl-b pri" onclick="clSave()">Save</button></div>
+</div></div>
+
+<div class="cl-scrim" id="m_rec"><div class="cl-modal" style="max-width:520px">
+  <div class="mh"><span id="m_rec_t">Record calibration</span><button class="cl-b sm" onclick="clClose('m_rec')">✕</button></div>
+  <div class="mb"><div class="cl-f">
+    <input type="hidden" id="r_id">
+    <div class="w3" id="r_info" style="font-size:12.5px;color:var(--ink-2)"></div>
+    <div><label>Done on <span class="rq">*</span></label><input id="r_last" type="date"></div>
+    <div><label>Next due</label><input id="r_next" type="date"></div>
+    <div><label>&nbsp;</label><div class="hint" style="margin-top:9px">Empty = from frequency</div></div>
+    <div class="w3"><label>Certificate / report (photo or PDF)</label><input type="file" id="r_file" accept="image/*,application/pdf"></div>
+  </div></div>
+  <div class="mf"><button class="cl-b" onclick="clClose('m_rec')">Cancel</button><button class="cl-b pri" id="r_btn" onclick="clRecord()">Save</button></div>
+</div></div>
+
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+var CL={items:[],docs:[],is_admin:false,today:''}, CL_TAB='Calibration', CL_SET=null;
+var CL_ST={ok:'OK',due:'Due soon',overdue:'Overdue',nodate:'No date'};
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function fd(d){if(!d)return '–';var p=String(d).slice(0,10).split('-');return p.length===3?p[2]+'-'+p[1]+'-'+p[0]:d;}
+function g(id){return document.getElementById(id);}
+async function api(url,body){var r=await fetch(url,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  var j={};try{j=await r.json();}catch(e){} if(!r.ok)throw new Error(j.detail||('Error '+r.status));return j;}
+
+async function clLoad(){
+  try{CL=await api('/calib/list');}catch(e){g('cl_rows').innerHTML='<div class="empty">Could not load: '+esc(e.message)+'</div>';return;}
+  var it=CL.items;
+  g('k_all').textContent=it.length;
+  g('k_due').textContent=it.filter(function(x){return x.status==='due';}).length;
+  g('k_od').textContent=it.filter(function(x){return x.status==='overdue';}).length;
+  var nx=it.filter(function(x){return x.next_due&&x.status!=='overdue';}).sort(function(a,b){return a.next_due<b.next_due?-1:1;})[0];
+  g('k_next').textContent=nx?fd(nx.next_due):'–';
+  g('t_cal').textContent=it.filter(function(x){return x.category==='Calibration';}).length;
+  g('t_lift').textContent=it.filter(function(x){return x.category==='Lifting';}).length;
+  g('t_docs').textContent=CL.docs.length;
+  clRender();clDocs();
+}
+function clTab(t){CL_TAB=t;
+  document.querySelectorAll('#cl_tabs button').forEach(function(b){b.classList.toggle('on',b.dataset.t===t);});
+  g('p_reg').style.display=(t==='Calibration'||t==='Lifting')?'':'none';
+  g('p_docs').style.display=t==='Reports'?'':'none';
+  if(g('p_rem'))g('p_rem').style.display=t==='Reminders'?'':'none';
+  if(t==='Reminders')clLoadSettings(); else if(t!=='Reports')clRender();
+}
+function clRender(){
+  if(CL_TAB!=='Calibration'&&CL_TAB!=='Lifting')return;
+  var q=(g('cl_q').value||'').toLowerCase(), st=g('cl_st').value, cal=CL_TAB==='Calibration';
+  var rows=CL.items.filter(function(x){return x.category===CL_TAB&&(!st||x.status===st)&&
+    (!q||[x.description,x.code,x.location,x.make].join(' ').toLowerCase().indexOf(q)>=0);});
+  var certs={};CL.docs.forEach(function(d){if(d.item_id)certs[d.item_id]=(certs[d.item_id]||[]).concat([d]);});
+  var cols=cal?[['Sl',4],['Description',14],['Code No',8],['Range',9],['Tolerance',9],['Parameter',7],['Least count',6],['Location',7],['Int / Ext',6],['Frequency',6],['Date',7],['Next due',7],['Status',7]]
+              :[['Sl',4],['Description',20],['Make',11],['Sl.No / Co. Sl.No',13],['Location',12],['Inspected on',8],['Next due',8],['Status',8]];
+  cols.push(['',CL.is_admin?14:7]);
+  var cg='<colgroup>'+cols.map(function(c){return '<col style="width:'+c[1]+'%">';}).join('')+'</colgroup>';
+  var hd='<tr>'+cols.map(function(c){return '<th>'+c[0]+'</th>';}).join('')+'</tr>';
+  if(!rows.length){g('cl_rows').innerHTML='<div class="empty">No items.</div>';return;}
+  var body=rows.map(function(x){
+    var dl=x.days_left, stt='<span class="st '+x.status+'">'+CL_ST[x.status]+'</span>'+
+      (x.status==='overdue'?'<br><small style="color:#c23438">'+(-dl)+' days</small>':x.status==='due'?'<br><small>'+dl+' days</small>':'');
+    var c=certs[x.id]||[], acts='<div class="acts">'+
+      (c.length?'<a class="cl-b sm" target="_blank" href="/calib/doc/'+c[0].id+'">Cert</a>':'')+
+      (CL.is_admin?'<button class="cl-b sm pri" onclick="clRec('+x.id+')">Record</button><button class="cl-b sm" onclick="clEdit('+x.id+')">Edit</button><button class="cl-b sm x" onclick="clDel('+x.id+')">✕</button>':'')+'</div>';
+    var cells=cal?[x.sl_no,esc(x.description),esc(x.code),esc(x.range_),esc(x.tolerance),esc(x.parameter),esc(x.least_count),esc(x.location),
+        esc([x.internal,x.external].filter(function(v){return v&&v!=='NIL';}).join(' / ')||'–'),esc(x.frequency),fd(x.last_date),'<b>'+fd(x.next_due)+'</b>',stt,acts]
+      :[x.sl_no,esc(x.description),esc(x.make),esc(x.code),esc(x.location),fd(x.last_date),'<b>'+fd(x.next_due)+'</b>',stt,acts];
+    return '<tr>'+cells.map(function(v,i){return '<td'+(i===0?' class="c"':'')+'>'+(v==null?'':v)+'</td>';}).join('')+'</tr>';
+  }).join('');
+  g('cl_rows').innerHTML='<table class="dgrid">'+cg+'<thead>'+hd+'</thead><tbody>'+body+'</tbody></table>';
+}
+function clDocs(){
+  var h='';
+  ['Calibration','Lifting'].forEach(function(cat){
+    var ds=CL.docs.filter(function(d){return d.category===cat;});
+    h+='<div class="cl-grp">'+(cat==='Calibration'?'Calibration (IMTE)':'Lifting machines')+'</div>';
+    if(!ds.length){h+='<div class="empty" style="padding:10px">No reports yet.</div>';return;}
+    h+='<div class="cl-docs">'+ds.map(function(d){
+      var it=d.item_id?CL.items.filter(function(x){return x.id===d.item_id;})[0]:null;
+      return '<div class="cl-doc"><div class="nm"><b>'+esc(d.title||d.file_name)+'</b><small>'+esc(d.file_name)+(it?' · '+esc(it.code||it.description):'')+
+        ' · '+fd(String(d.uploaded_at).slice(0,10))+(d.uploaded_by&&d.uploaded_by!=='import'?' · '+esc(d.uploaded_by):'')+
+        (d.onedrive_path?' · saved in OneDrive':'')+'</small></div>'+
+        '<a class="cl-b" target="_blank" href="/calib/doc/'+d.id+'">View</a><a class="cl-b" href="/calib/doc/'+d.id+'?dl=1">Download</a>'+
+        (CL.is_admin?'<button class="cl-b x" onclick="clDelDoc('+d.id+')">✕</button>':'')+'</div>';
+    }).join('')+'</div>';
+  });
+  g('cl_docs').innerHTML=h;
+}
+function clOpen(id){g(id).classList.add('on');} function clClose(id){g(id).classList.remove('on');}
+var CL_F=['id','category','sl_no','description','code','make','range_','tolerance','parameter','least_count','location','internal','external','frequency','last_date','next_due','remarks'];
+function clFormMode(){var cal=g('f_category').value==='Calibration';
+  document.querySelectorAll('#m_item .cal').forEach(function(e){e.style.display=cal?'':'none';});
+  document.querySelectorAll('#m_item .lift').forEach(function(e){e.style.display=cal?'none':'';});
+  g('l_code').textContent=cal?'Code No.':'Sl.No / Co. Sl.No';g('l_last').textContent=cal?'Calibration date':'Inspected on';}
+function clEdit(id){var x=CL.items.filter(function(i){return i.id===id;})[0]||{category:CL_TAB==='Lifting'?'Lifting':'Calibration',frequency:'1 YEAR'};
+  CL_F.forEach(function(k){var e=g('f_'+k);if(e)e.value=(x[k]==null?'':String(x[k]).slice(0,k.indexOf('date')>=0||k==='next_due'?10:999));});
+  g('m_item_t').textContent=id?'Edit item':'Add item';clFormMode();clOpen('m_item');}
+async function clSave(){var b={};CL_F.forEach(function(k){b[k]=g('f_'+k).value;});
+  b.id=b.id?parseInt(b.id):null;b.sl_no=b.sl_no?parseInt(b.sl_no):null;
+  try{await api('/calib/save',b);clClose('m_item');toast('ok','Saved');clLoad();}catch(e){toast('err',e.message);}}
+async function clDel(id){var x=CL.items.filter(function(i){return i.id===id;})[0];
+  if(!confirm('Remove '+(x.code||x.description)+' from the register?'))return;
+  try{await api('/calib/delete/'+id,{});clLoad();}catch(e){toast('err',e.message);}}
+function clRec(id){var x=CL.items.filter(function(i){return i.id===id;})[0];g('r_id').value=id;
+  g('m_rec_t').textContent=(x.category==='Lifting'?'Record inspection – ':'Record calibration – ')+(x.code||x.description);
+  g('r_info').innerHTML=esc(x.description)+' · last '+fd(x.last_date)+' · due '+fd(x.next_due)+' · frequency '+esc(x.frequency||'–');
+  g('r_last').value=new Date().toISOString().slice(0,10);g('r_next').value='';g('r_file').value='';clOpen('m_rec');}
+function clReadFile(f){return new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(r.result);};r.onerror=rej;r.readAsDataURL(f);});}
+async function clRecord(){
+  var id=parseInt(g('r_id').value), x=CL.items.filter(function(i){return i.id===id;})[0], f=g('r_file').files[0];
+  if(!g('r_last').value){toast('err','Enter the date it was done');return;}
+  var btn=g('r_btn');btn.disabled=true;
+  try{
+    if(f){if(f.size>4*1024*1024)throw new Error('File is larger than 4 MB');
+      await api('/calib/doc',{category:x.category,item_id:id,title:'',file_name:f.name,data:await clReadFile(f),last_date:g('r_last').value,next_due:g('r_next').value});}
+    else{var b={};CL_F.forEach(function(k){b[k]=x[k]==null?'':String(x[k]);});b.id=id;b.sl_no=x.sl_no;b.last_date=g('r_last').value;b.next_due=g('r_next').value;
+      await api('/calib/save',b);}
+    clClose('m_rec');toast('ok','Saved');clLoad();
+  }catch(e){toast('err',e.message);}finally{btn.disabled=false;}
+}
+async function clUploadDoc(){var f=g('d_file').files[0];if(!f){toast('err','Choose a file');return;}
+  if(f.size>4*1024*1024){toast('err','File is larger than 4 MB');return;}
+  var btn=g('d_btn');btn.disabled=true;
+  try{await api('/calib/doc',{category:g('d_cat').value,title:g('d_title').value,file_name:f.name,data:await clReadFile(f)});
+    g('d_file').value='';g('d_title').value='';toast('ok','Report uploaded');clLoad();}catch(e){toast('err',e.message);}finally{btn.disabled=false;}}
+async function clDelDoc(id){if(!confirm('Delete this report?'))return;try{await api('/calib/doc/'+id+'/delete',{});clLoad();}catch(e){toast('err',e.message);}}
+
+/* ---- reminders ---- */
+async function clLoadSettings(){
+  try{CL_SET=await api('/calib/settings');}catch(e){toast('err',e.message);return;}
+  var s=CL_SET.settings;g('r_on').checked=!!s.enabled;g('r_email').value=s.email||'';g('r_extra').value=s.wa_extra||'';
+  CL_SET.sel={};(s.wa_emp_ids||[]).forEach(function(i){CL_SET.sel[i]=1;});
+  g('cl_tpl_note').innerHTML='<b>WhatsApp template needed once:</b> create a <b>Utility</b> template in WATI named <b>'+esc(CL_SET.template)+
+    '</b> with this body (2 variables) and get it approved:<pre>Calibration / inspection due alert - Bharat Steel QMS\n\n{% raw %}{{1}}{% endraw %} item(s) are due within 30 days or overdue:\n{% raw %}{{2}}{% endraw %}\n\nPlease arrange calibration / inspection and upload the new certificate in QMS (Calibration & Lifting).</pre>'+
+    'Until it is approved the e-mail still goes; the WhatsApp lines in the log will show the WATI error.';
+  clStaffRender();clLogRender();
+}
+function clStaffRender(){if(!CL_SET)return;var q=(g('r_sq').value||'').toLowerCase();
+  var st=CL_SET.staff.slice().sort(function(a,b){return (CL_SET.sel[b.id]?1:0)-(CL_SET.sel[a.id]?1:0);});
+  g('r_staff').innerHTML=st.filter(function(p){return !q||(p.name+' '+p.designation).toLowerCase().indexOf(q)>=0;}).map(function(p){
+    return '<label><input type="checkbox" '+(CL_SET.sel[p.id]?'checked':'')+' onchange="CL_SET.sel['+p.id+']=this.checked?1:0">'+esc(p.name)+
+      ' <small>'+esc(p.designation||'')+(p.mobile?' · '+esc(p.mobile):' · <span style="color:#c23438">no mobile</span>')+'</small></label>';}).join('')||'<div class="empty">No staff found.</div>';}
+function clLogRender(){var L=CL_SET.log||[];
+  g('r_log').innerHTML=L.length?'<table class="dgrid"><thead><tr><th style="width:16%">When</th><th style="width:10%">Week</th><th style="width:10%">Channel</th><th style="width:24%">To</th><th style="width:8%">Items</th><th>Result</th></tr></thead><tbody>'+
+    L.map(function(r){return '<tr><td>'+esc(String(r.sent_at).slice(0,16).replace('T',' '))+(r.manual?' (manual)':'')+'</td><td>'+esc(r.week_key)+'</td><td>'+esc(r.channel)+'</td><td>'+esc(r.recipient)+'</td><td class="c">'+r.items+'</td><td style="color:'+(r.ok?'#0a7d55':'#c23438')+'">'+(r.ok?'Sent':esc(r.detail))+'</td></tr>';}).join('')+'</tbody></table>'
+    :'<div class="empty">Nothing sent yet.</div>';}
+async function clSaveSettings(){
+  var ids=Object.keys(CL_SET.sel).filter(function(k){return CL_SET.sel[k];}).map(Number);
+  try{await api('/calib/settings',{email:g('r_email').value,wa_emp_ids:ids,wa_extra:g('r_extra').value,enabled:g('r_on').checked});toast('ok','Saved');clLoadSettings();}
+  catch(e){toast('err',e.message);}}
+async function clNotify(dry){
+  if(!dry&&!confirm('Send the reminder now to the saved e-mail and WhatsApp recipients?'))return;
+  var box=g('r_result');box.style.display='';box.innerHTML='Working…';
+  try{var r=await api('/calib/notify-now?dry='+dry,{});
+    if(r.skipped){box.innerHTML=esc(r.skipped);return;}
+    if(dry){box.innerHTML='<b>'+r.items+' item(s)</b> would be sent.<br>E-mail: '+esc(r.email)+'<br>WhatsApp: '+(r.whatsapp.map(function(w){return esc(w.name)+' '+esc(w.mobile||'(no mobile)');}).join(', ')||'nobody selected')+'<pre>'+esc(r.summary)+'</pre>';return;}
+    box.innerHTML=r.results.map(function(x){return (x.ok?'✓ ':'✕ ')+esc(x.channel)+' → '+esc(x.to)+(x.ok?'':' : '+esc(x.detail));}).join('<br>');
+    clLoadSettings();
+  }catch(e){box.innerHTML='Error: '+esc(e.message);}
+}
+document.querySelectorAll('.cl-scrim').forEach(function(s){s.addEventListener('click',function(e){if(e.target===s)s.classList.remove('on');});});
+clLoad();
+</script>
+{% endblock %}

@@ -78,6 +78,12 @@ NAV_GROUPS = [
          {"name": "Purchase Request", "icon": "file", "desc": "Raise a purchase request; track its Pending / Approved / Rejected / Purchased status.",
           "href": "/purchase", "active_key": "purchase"},
      ]},
+    {"key": "calib", "title": "Calibration & Lifting", "accent": "steel", "icon": "gauge",
+     "blurb": "Calibration of measuring instruments and yearly inspection of lifting machines.",
+     "items": [
+         {"name": "Calibration & Lifting", "icon": "gauge", "desc": "Instrument calibration and lifting-machine inspection register, reports and due-date reminders.",
+          "href": "/calib", "active_key": "calib"},
+     ]},
     {"key": "store", "title": "Consumer Store", "accent": "navy", "icon": "cube",
      "blurb": "Live stock and movements for the Consumer Store, mirrored from SAP.",
      "items": [
@@ -306,6 +312,15 @@ async def consumer_page(request: Request):
         return RedirectResponse("/login", status_code=303)
     return templates.TemplateResponse("consumer_store.html",
                                       _ctx(request, emp, "consumer", section="Consumer Store"))
+
+
+@router.get("/calib", response_class=HTMLResponse)
+async def calib_page(request: Request):
+    emp = await current_employee(request)
+    if not emp:
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse("calib.html",
+                                      _ctx(request, emp, "calib", section="Calibration & Lifting"))
 
 
 @router.get("/purchase", response_class=HTMLResponse)
