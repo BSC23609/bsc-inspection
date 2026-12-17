@@ -687,3 +687,137 @@ async def qc_pdf(complaint_no: str = Query(...), emp: dict = Depends(require_emp
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="{_safe(complaint_no)}.pdf"',
                              "Cache-Control": "no-store"})
+
+
+# ---------------- Scan to fill (photo / document -> pre-filled complaint) ----------------
+# Reads photos or PDFs (coil sticker, defect photo with a tag, invoice, test certificate,
+# customer's complaint letter / e-mail print) with Claude vision and returns the values it
+# can see. NOTHING is saved here: the page fills only EMPTY fields, highlights them, and the
+# user checks / corrects before pressing Save.
+import os as _os
+import httpx as _httpx
+
+QC_SCAN_MODEL = _os.environ.get("COIL_SCAN_MODEL") or _os.environ.get("ANTHROPIC_MODEL") or "claude-sonnet-5-5"
+_QC_MILLS = ["SAIL", "NMDC", "RINL", "JSW"]
+
+
+class QcScanIn(BaseModel):
+    files: list[str] = []          # data:image/...;base64,...  or  data:application/pdf;base64,...
+
+
+_QC_PROMPT = (
+    "These are photos / documents attached to a steel QUALITY COMPLAINT at a steel service centre "
+    "(Bharat Steel Chennai). They may be: a coil or plate identification sticker / tag, a photo of the "
+    "defective material, a tax invoice, a mill Test Certificate (TC / MTC), a delivery challan, or the "
+    "customer's complaint letter / e-mail. Read ONLY what is clearly printed or written. Never guess or "
+    "invent a value; leave out anything you cannot read.\n\n"
+    "Note: Bharat Steel (Chennai) Pvt Ltd is OUR company (the seller). The customer is the buyer / "
+    "consignee / 'Bill to' party, never Bharat Steel.\n\n"
+    "Return one JSON object with any of these keys:\n"
+    '- "customer_name": the customer / buyer company name\n'
+    '- "customer_email": the customer\'s e-mail address, if printed\n'
+    '- "grade": steel grade as printed (e.g. "IS 2062 E250 BR", "E350")\n'
+    '- "dimensions": product and size as printed, e.g. "HR 4.8x1250" or "Plate 10x1500x6300"\n'
+    '- "batch_number": the coil / batch / product ID (NOT the heat number, NOT an invoice number)\n'
+    '- "heat_number": heat / cast number, if printed\n'
+    '- "tc_number": test certificate number\n'
+    '- "invoice_no": invoice number\n'
+    '- "invoice_date": invoice date as YYYY-MM-DD\n'
+    '- "quantity_t": quantity / net weight in TONNES (convert kg to tonnes)\n'
+    '- "mill": the steel producer, one of SAIL, NMDC, RINL, JSW (RINL = Vizag Steel / Rashtriya Ispat); '
+    "otherwise the producer name as printed\n"
+    '- "defect_description": one or two plain sentences describing the defect, ONLY if a defect is '
+    "visible in a photo or described in a letter / e-mail (e.g. \"Scaling and pitting on the top "
+    "surface of the coil\")\n\n"
+    "Numbers as plain numbers without units. Return ONLY the JSON object."
+)
+
+
+def _qc_f(v):
+    try:
+        return float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _qc_clean(raw: dict) -> dict:
+    out = {}
+    s = lambda k: re.sub(r"\s+", " ", str(raw.get(k) or "")).strip()
+    cust = s("customer_name")
+    if cust and "bharat steel" not in cust.lower():
+        out["customer_name"] = cust[:120]
+    em = s("customer_email").lower()
+    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[a-z]{2,}", em) and "bharatsteels.in" not in em:
+        out["customer_email"] = em[:120]
+    for k, n in (("grade", 60), ("dimensions", 80), ("tc_number", 60), ("invoice_no", 60), ("heat_number", 40)):
+        if s(k):
+            out[k] = s(k)[:n]
+    if s("batch_number"):
+        out["batch_number"] = re.sub(r"\s+", "", s("batch_number"))[:60]
+    d = s("invoice_date")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+        try:
+            datetime.strptime(d, "%Y-%m-%d")
+            out["invoice_date"] = d
+        except ValueError:
+            pass
+    q = _qc_f(raw.get("quantity_t"))
+    if q and q > 0:
+        if q > 200:              # clearly kg
+            q = q / 1000
+        if 0.01 <= q <= 200:
+            out["quantity"] = f"{q:.3f}".rstrip("0").rstrip(".")
+    mill = s("mill")
+    if mill:
+        u = mill.upper()
+        if "VIZAG" in u or "RASHTRIYA" in u:
+            u = "RINL"
+        hit = next((m for m in _QC_MILLS if m in u), None)
+        out["mill"] = hit or "Other"
+        if not hit:
+            out["mill_other"] = mill[:60]
+    if s("defect_description"):
+        out["defect_description"] = s("defect_description")[:600]
+    return out
+
+
+@router.post("/scan")
+async def complaint_scan(body: QcScanIn, emp: dict = Depends(require_employee)):
+    key = _os.environ.get("ANTHROPIC_API_KEY")
+    if not key:
+        raise HTTPException(400, "Scan isn't set up yet: add ANTHROPIC_API_KEY in the server settings.")
+    content = []
+    for f in (body.files or [])[:5]:
+        m = re.match(r"^data:(image/(?:png|jpe?g|webp)|application/pdf);base64,(.+)$", f or "", re.I | re.S)
+        if not m:
+            continue
+        media = m.group(1).lower().replace("jpg", "jpeg")
+        if media == "application/pdf":
+            content.append({"type": "document", "source": {"type": "base64", "media_type": media, "data": m.group(2)}})
+        else:
+            content.append({"type": "image", "source": {"type": "base64", "media_type": media, "data": m.group(2)}})
+    if not content:
+        raise HTTPException(400, "No photo or PDF received")
+    content.append({"type": "text", "text": _QC_PROMPT})
+    req = {"model": QC_SCAN_MODEL, "max_tokens": 800, "messages": [{"role": "user", "content": content}]}
+    try:
+        async with _httpx.AsyncClient(timeout=90) as c:
+            r = await c.post("https://api.anthropic.com/v1/messages", json=req,
+                             headers={"x-api-key": key, "anthropic-version": "2023-06-01",
+                                      "content-type": "application/json"})
+    except Exception as e:
+        raise HTTPException(502, f"Scan service couldn't be reached: {e}")
+    if r.status_code != 200:
+        print("[complaint-scan]", r.status_code, r.text[:300])
+        try:
+            why = (r.json().get("error") or {}).get("message") or ""
+        except ValueError:
+            why = r.text[:200]
+        raise HTTPException(502, f"Scan service error ({r.status_code}): {why or 'see server log'}")
+    text = "".join(b.get("text", "") for b in (r.json().get("content") or []) if b.get("type") == "text")
+    jm = re.search(r"\{.*\}", text, re.S)
+    try:
+        raw = json.loads(jm.group(0)) if jm else {}
+    except ValueError:
+        raw = {}
+    return {"ok": True, "fields": _qc_clean(raw if isinstance(raw, dict) else {})}

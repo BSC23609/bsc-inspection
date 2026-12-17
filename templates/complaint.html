@@ -33,6 +33,18 @@
 .qc-tabs .pill b{margin-left:5px;font-size:11px;background:var(--surface-2);border-radius:20px;padding:1px 7px;color:var(--muted)}
 .qc-tabs .pill.on{background:var(--acc);border-color:var(--acc);color:#fff}
 .qc-tabs .pill.on b{background:rgba(255,255,255,.2);color:#fff}
+.qc-scan{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border:1px solid #b9dcf3;background:var(--blue-soft,#e4f1fb);border-radius:var(--r);padding:12px 14px;margin-bottom:14px}
+.qc-scan .st{font-size:13px;color:var(--blue-ink,#00537f);line-height:1.45;flex:1;min-width:220px}
+.qc-scan .st b{display:block;font-size:13.5px}
+.qc-scan .acts{display:flex;gap:16px;align-items:center}
+.qc-scan .a{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--acc,#0069aa);cursor:pointer;white-space:nowrap}
+.qc-scan .a:hover{text-decoration:underline}
+.scan-bar{border-radius:10px;padding:10px 13px;margin-bottom:14px;font-size:13px;line-height:1.5;background:var(--blue-soft,#e4f1fb);color:var(--blue-ink,#00537f);border:1px solid #b9dcf3}
+.scan-bar.err{background:#fdecec;color:#a52a2e;border-color:#f3c2c4}
+.scan-bar.busy::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;vertical-align:-1px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:qcspin .8s linear infinite}
+@keyframes qcspin{to{transform:rotate(360deg)}}
+.qc .scan-fill{background:#fff8e1 !important;border-color:#f0c36d !important}
+.qc .pills.scan-fill{background:transparent !important;border-radius:22px;box-shadow:0 0 0 2px #f0c36d;padding:3px}
 </style>
 
 <div class="page-head"><h1>Quality Complaint</h1>
@@ -47,6 +59,15 @@
 
 <div class="panel"><div class="panel-head"><span class="hi">{{ icon('plus',17) }}</span><span id="qc_form_title">New complaint</span></div>
 <div class="panel-body"><div class="qc"><input type="hidden" id="qc_edit" value="">
+
+  <div class="qc-scan">
+    <div class="st"><b>{{ icon('camera',15) }} Fill from a photo or document</b>Snap the coil sticker, defect photo, invoice, TC or the customer's complaint letter. Details are read automatically and filled into the empty fields (highlighted yellow), so please check them before saving.</div>
+    <div class="acts">
+      <label class="a">{{ icon('camera',15) }}<span>Add scan</span><input type="file" accept="image/*" capture="environment" hidden onchange="qcScanPick(this)"></label>
+      <label class="a">{{ icon('image',15) }}<span>Upload photo / PDF</span><input type="file" accept="image/*,application/pdf" multiple hidden onchange="qcScanPick(this)"></label>
+    </div>
+  </div>
+  <div class="scan-bar" id="qc_scan_bar" style="display:none"></div>
 
   <div class="qc-sec">
     <div class="sh">{{ icon('complaints',15) }} Header Information</div>
@@ -193,10 +214,60 @@ function pillGroup(gid,hid){document.addEventListener('click',function(e){var b=
 function setPill(gid,hid,val){sv(hid,val||'');document.querySelectorAll('#'+gid+' .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-v')===val);});}
 
 function qcFile(inp,key){var f=inp.files&&inp.files[0];if(!f)return;
-  var rd=new FileReader();rd.onload=function(){qcAttach[key]={name:f.name,data:rd.result};var box=document.getElementById('f_'+key);box.classList.add('has');box.querySelector('.t').textContent=f.name.slice(0,18);};rd.readAsDataURL(f);}
-function qcAddPhotos(inp){Array.from(inp.files||[]).forEach(function(f){var img=new Image(),rd=new FileReader();
-  rd.onload=function(){img.onload=function(){var max=1600,w=img.width,h=img.height;if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max;}else{w=Math.round(w*max/h);h=max;}}
-    var cv=document.createElement('canvas');cv.width=w;cv.height=h;cv.getContext('2d').drawImage(img,0,0,w,h);qcPhotos.push(cv.toDataURL('image/jpeg',0.82));qcRenderPhotos();};img.src=rd.result;};rd.readAsDataURL(f);});inp.value='';}
+  var rd=new FileReader();rd.onload=function(){qcAttach[key]={name:f.name,data:rd.result};var box=document.getElementById('f_'+key);box.classList.add('has');box.querySelector('.t').textContent=f.name.slice(0,18);
+    qcScanFiles([f],'the '+key.toUpperCase()+' document');};rd.readAsDataURL(f);}
+function qcAddPhotos(inp){var files=Array.from(inp.files||[]);inp.value='';if(!files.length)return;
+  Promise.all(files.map(function(f){return qcShrink(f).catch(function(){return null;});})).then(function(urls){
+    urls=urls.filter(Boolean);urls.forEach(function(u){qcPhotos.push(u);});qcRenderPhotos();
+    if(urls.length)qcScanUrls(urls,urls.length>1?urls.length+' photos':'the photo');});}
+
+/* ---- Scan to fill: photo / PDF -> empty fields filled (user checks before saving) ---- */
+function qcShrink(file){return new Promise(function(res,rej){var rd=new FileReader();rd.onerror=rej;
+  rd.onload=function(){var img=new Image();img.onerror=rej;img.onload=function(){var max=1600,w=img.width,h=img.height;
+    if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max;}else{w=Math.round(w*max/h);h=max;}}
+    var cv=document.createElement('canvas');cv.width=w;cv.height=h;cv.getContext('2d').drawImage(img,0,0,w,h);res(cv.toDataURL('image/jpeg',0.82));};img.src=rd.result;};
+  rd.readAsDataURL(file);});}
+function qcReadRaw(file){return new Promise(function(res,rej){var rd=new FileReader();rd.onerror=rej;rd.onload=function(){res(rd.result);};rd.readAsDataURL(file);});}
+function qcScanBar(kind,html){var b=document.getElementById('qc_scan_bar');b.className='scan-bar'+(kind?' '+kind:'');b.innerHTML=html;b.style.display=html?'block':'none';}
+function qcMark(id){var e=document.getElementById(id);if(!e)return;e.classList.add('scan-fill');
+  var off=function(){e.classList.remove('scan-fill');e.removeEventListener('input',off);e.removeEventListener('click',off);};
+  e.addEventListener('input',off);e.addEventListener('click',off);}
+var QC_SCAN_MAP=[['customer_name','qc_customer','Customer'],['customer_email','qc_customer_email','Customer email'],['grade','qc_grade','Grade'],
+  ['dimensions','qc_dim','Dimensions'],['batch_number','qc_batch','Batch No'],['tc_number','qc_tc','TC No'],['invoice_no','qc_inv','Invoice No'],
+  ['invoice_date','qc_inv_date','Invoice date'],['quantity','qc_qty','Quantity'],['defect_description','qc_remarks','Defect description']];
+function qcScanApply(f){var done=[];
+  QC_SCAN_MAP.forEach(function(m){var val=f[m[0]];if(val==null||val==='')return;var e=document.getElementById(m[1]);
+    if(!e||String(e.value||'').trim())return;e.value=val;qcMark(m[1]);done.push(m[2]);});
+  if(f.mill&&!v('qc_mill_v')){setPill('qc_mill','qc_mill_v',f.mill);var g=document.getElementById('qc_mill');g.classList.add('scan-fill');
+    var off=function(){g.classList.remove('scan-fill');g.removeEventListener('click',off);};g.addEventListener('click',off);done.push('Mill');}
+  var extra=[];if(f.heat_number)extra.push('Heat No '+esc(f.heat_number));if(f.mill_other)extra.push('Mill '+esc(f.mill_other));
+  return {done:done,extra:extra};}
+var qcScanBusy=0;
+async function qcScanUrls(urls,label){
+  qcScanBusy++;qcScanBar('busy','Reading '+esc(label)+'… this takes a few seconds.');
+  try{
+    var r=await fetch('/complaint/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:urls})});
+    var d={};try{d=await r.json();}catch(e){}
+    if(!r.ok)throw new Error(d.detail||('Scan failed ('+r.status+')'));
+    var res=qcScanApply(d.fields||{});
+    if(res.done.length)qcScanBar('','<b>Filled from '+esc(label)+':</b> '+res.done.join(', ')+'. Highlighted fields: please check them before saving.'+(res.extra.length?'<br>Also seen: '+res.extra.join(' · '):''));
+    else qcScanBar('','Read '+esc(label)+', but found nothing new to fill (fields already filled, or nothing readable).'+(res.extra.length?'<br>Also seen: '+res.extra.join(' · '):''));
+  }catch(e){qcScanBar('err','Could not read '+esc(label)+': '+esc(e.message||e)+'. You can still type the details yourself.');}
+  finally{qcScanBusy--;}
+}
+async function qcScanFiles(files,label){
+  var urls=[];
+  for(var i=0;i<files.length&&urls.length<5;i++){var f=files[i];
+    try{
+      if(/^image\//.test(f.type))urls.push(await qcShrink(f));
+      else if(f.type==='application/pdf'||/\.pdf$/i.test(f.name)){
+        if(f.size>8*1024*1024){qcScanBar('err',esc(f.name)+' is too large to read (max 8 MB).');continue;}
+        var u=await qcReadRaw(f);urls.push(u.replace(/^data:[^;]*;/,'data:application/pdf;'));}
+    }catch(e){}}
+  if(!urls.length)return;
+  await qcScanUrls(urls,label||(files.length>1?files.length+' files':files[0].name));
+}
+function qcScanPick(inp){var files=Array.from(inp.files||[]);inp.value='';if(files.length)qcScanFiles(files);}
 function qcRenderPhotos(){var h=document.getElementById('qc_photos');h.innerHTML=qcPhotos.map(function(p,i){return '<div class="photo has" style="background-image:url('+p+')" title="Remove" onclick="qcPhotos.splice('+i+',1);qcRenderPhotos()"></div>';}).join('');}
 
 async function qcNext(){try{var r=await fetch('/complaint/next-number',{cache:'no-store'});if(r.ok){var d=await r.json();sv('qc_no',d.complaint_no);}}catch(e){}}
@@ -208,6 +279,7 @@ async function qcReset(scroll){
   ['qc_filed_by','qc_customer','qc_customer_email','qc_grade','qc_dim','qc_batch','qc_tc','qc_inv','qc_inv_date','qc_qty','qc_remarks','qc_vendor_email','qc_resolution'].forEach(function(i){sv(i,'');});
   setPill('qc_source','qc_source_v','Customer');setPill('qc_mill','qc_mill_v','');setPill('qc_vendor','qc_vendor_v','');setPill('qc_status','qc_status_v','Open');
   qcAttach={};qcPhotos=[];qcRenderPhotos();
+  qcScanBar('','');document.querySelectorAll('.qc .scan-fill').forEach(function(e){e.classList.remove('scan-fill');});
   ['po','so','tc','invoice'].forEach(function(k){var b=document.getElementById('f_'+k);if(b){b.classList.remove('has');b.querySelector('.t').textContent='Upload';}});
   sv('qc_date',today());
   var _cc=document.getElementById('qc_email_cc');if(_cc)_cc.checked=true;
