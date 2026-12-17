@@ -71,7 +71,7 @@ _SEED_CAL = [
     (3, "MEASURING TAPE-7.5 MTR", "MI-003", "0-7.5 MTR", "0-3 MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-09-11", "2027-09-10"),
     (4, "MEASURING TAPE-15 MTR", "MI-004", "0-15 MTR", "0-3MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-09-11", "2027-09-10"),
     (5, "VERNIER CALIPER", "MI-005", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.02 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-22", "2027-10-21"),
-    (6, "VERNIER CALIPER", "M1-006", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.02 MM", "SALEM", "NIL", "EXT.", "1 YEAR", "2025-10-03", "2025-10-02"),
+    (6, "VERNIER CALIPER", "M1-006", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.02 MM", "SALEM", "NIL", "EXT.", "1 YEAR", "2026-10-03", "2026-10-02"),
     (7, "MEASURING TAPE-3 MTR", "MI-006", "0-3 MTR", "0-3MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-03", "2027-10-02"),
     (8, "PRESSURE GAUGE", "MI-007", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
     (9, "PRESSURE GAUGE", "MI-008", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
@@ -212,6 +212,12 @@ async def ensure_tables():
             " FROM calib_items WHERE active AND category='Calibration') r WHERE c.id = r.id")
         await db.execute("INSERT INTO calib_settings (key, value) VALUES ('remove_salem','done'),"
                          " ('restore_salem','done') ON CONFLICT (key) DO NOTHING")
+    # 17-Dec-2026: Salem vernier caliper M1-006 dates set to 03-10-2026 / next due 02-10-2026
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='fix_salem_dates'"):
+        await db.execute("UPDATE calib_items SET last_date='2026-10-03', next_due='2026-10-02', updated_at=now(),"
+                         " updated_by='fix: Salem dates' WHERE category='Calibration' AND code='M1-006'")
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('fix_salem_dates','done')"
+                         " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
 
