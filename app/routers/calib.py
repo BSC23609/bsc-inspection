@@ -279,9 +279,11 @@ def _next_from_freq(last: date, freq: str):
         except ValueError:   # 29 Feb
             return last.replace(year=last.year + n, day=28) - timedelta(days=1)
     if unit.startswith("MON"):
+        import calendar
         y, mth = divmod(last.month - 1 + n, 12)
-        dd = min(last.day, 28)
-        return date(last.year + y, mth + 1, dd) - timedelta(days=1)
+        yy, mm = last.year + y, mth + 1
+        dd = min(last.day, calendar.monthrange(yy, mm)[1])
+        return date(yy, mm, dd) - timedelta(days=1)
     if unit.startswith("W"):
         return last + timedelta(weeks=n) - timedelta(days=1)
     return last + timedelta(days=n - 1)
