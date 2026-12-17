@@ -218,6 +218,12 @@ async def ensure_tables():
                          " updated_by='fix: Salem dates' WHERE category='Calibration' AND code='M1-006'")
         await db.execute("INSERT INTO calib_settings (key, value) VALUES ('fix_salem_dates','done')"
                          " ON CONFLICT (key) DO NOTHING")
+    # 17-Dec-2026: Salem vernier caliper M1-006 dates corrected to 03-10-2026 / 02-10-2027.
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='fix_m1006_dates'"):
+        await db.execute("UPDATE calib_items SET last_date='2026-10-03', next_due='2027-10-02', updated_at=now(),"
+                         " updated_by='fix: M1-006 dates' WHERE code='M1-006' AND category='Calibration'")
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('fix_m1006_dates','done')"
+                         " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
 
