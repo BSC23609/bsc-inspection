@@ -728,7 +728,11 @@ _QC_PROMPT = (
     "otherwise the producer name as printed\n"
     '- "defect_description": one or two plain sentences describing the defect, ONLY if a defect is '
     "visible in a photo or described in a letter / e-mail (e.g. \"Scaling and pitting on the top "
-    "surface of the coil\")\n\n"
+    "surface of the coil\")\n"
+    '- "doc_type": what the FIRST file is: "po" (purchase order), "so" (sales order / order '
+    'confirmation), "tc" (test certificate / MTC), "invoice" (tax invoice / delivery challan), '
+    '"photo" (photo of the material, coil, sticker or defect), "letter" (complaint letter / e-mail) '
+    'or "other"\n\n'
     "Numbers as plain numbers without units. Return ONLY the JSON object."
 )
 
@@ -778,6 +782,9 @@ def _qc_clean(raw: dict) -> dict:
             out["mill_other"] = mill[:60]
     if s("defect_description"):
         out["defect_description"] = s("defect_description")[:600]
+    dt = s("doc_type").lower()
+    if dt in ("po", "so", "tc", "invoice", "photo", "letter", "other"):
+        out["doc_type"] = dt
     return out
 
 

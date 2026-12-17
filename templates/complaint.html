@@ -39,6 +39,7 @@
 .qc-scan .acts{display:flex;gap:16px;align-items:center}
 .qc-scan .a{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--acc,#0069aa);cursor:pointer;white-space:nowrap}
 .qc-scan .a:hover{text-decoration:underline}
+.qc-scan .up-big{min-width:150px;justify-content:center;background:#fff}
 .scan-bar{border-radius:10px;padding:10px 13px;margin-bottom:14px;font-size:13px;line-height:1.5;background:var(--blue-soft,#e4f1fb);color:var(--blue-ink,#00537f);border:1px solid #b9dcf3}
 .scan-bar.err{background:#fdecec;color:#a52a2e;border-color:#f3c2c4}
 .scan-bar.busy::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;vertical-align:-1px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:qcspin .8s linear infinite}
@@ -61,10 +62,10 @@
 <div class="panel-body"><div class="qc"><input type="hidden" id="qc_edit" value="">
 
   <div class="qc-scan">
-    <div class="st"><b>{{ icon('camera',15) }} Fill from a photo or document</b>Snap the coil sticker, defect photo, invoice, TC or the customer's complaint letter. Details are read automatically and filled into the empty fields (highlighted yellow), so please check them before saving.</div>
+    <div class="st"><b>{{ icon('camera',15) }} Upload documents / photos to fill the form</b>Upload the PO, SO, TC, invoice, complaint letter or defect photos here. Each file is read, filled into the empty fields (highlighted yellow) and attached in the right place below. Please check the filled fields before saving.</div>
     <div class="acts">
-      <label class="a">{{ icon('camera',15) }}<span>Add scan</span><input type="file" accept="image/*" capture="environment" hidden onchange="qcScanPick(this)"></label>
-      <label class="a">{{ icon('image',15) }}<span>Upload photo / PDF</span><input type="file" accept="image/*,application/pdf" multiple hidden onchange="qcScanPick(this)"></label>
+      <label class="file up-big">{{ icon('file',16) }}<span class="t">Upload</span><input type="file" accept="image/*,application/pdf" multiple hidden onchange="qcTopUpload(this)"></label>
+      <label class="a">{{ icon('camera',15) }}<span>Scan</span><input type="file" accept="image/*" capture="environment" hidden onchange="qcTopUpload(this)"></label>
     </div>
   </div>
   <div class="scan-bar" id="qc_scan_bar" style="display:none"></div>
@@ -268,6 +269,46 @@ async function qcScanFiles(files,label){
   await qcScanUrls(urls,label||(files.length>1?files.length+' files':files[0].name));
 }
 function qcScanPick(inp){var files=Array.from(inp.files||[]);inp.value='';if(files.length)qcScanFiles(files);}
+/* Top upload: each file is read on its own, fills empty fields, and is attached
+   in the matching slot (PO / SO / TC / Invoice) or added to Defect Photos. */
+var QC_SLOT_NAME={po:'PO',so:'SO',tc:'TC',invoice:'Invoice'};
+async function qcTopOne(f){
+  var isImg=/^image\//.test(f.type), isPdf=f.type==='application/pdf'||/\.pdf$/i.test(f.name);
+  if(!isImg&&!isPdf)return {name:f.name,skip:'not a photo or PDF'};
+  if(isPdf&&f.size>8*1024*1024)return {name:f.name,skip:'larger than 8 MB'};
+  var raw=await qcReadRaw(f), send=isImg?await qcShrink(f):raw.replace(/^data:[^;]*;/,'data:application/pdf;');
+  var r=await fetch('/complaint/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:[send]})});
+  var d={};try{d=await r.json();}catch(e){}
+  if(!r.ok)return {name:f.name,err:d.detail||('Scan failed ('+r.status+')'),raw:raw,send:send,isImg:isImg};
+  return {name:f.name,fields:d.fields||{},raw:raw,send:send,isImg:isImg};
+}
+function qcAttachTo(key,name,data){qcAttach[key]={name:name,data:data};var box=document.getElementById('f_'+key);
+  if(box){box.classList.add('has');box.querySelector('.t').textContent=name.slice(0,18);}}
+async function qcTopUpload(inp){
+  var files=Array.from(inp.files||[]).slice(0,8);inp.value='';if(!files.length)return;
+  qcScanBar('busy','Reading '+(files.length>1?files.length+' files':esc(files[0].name))+'… this takes a few seconds.');
+  var res=await Promise.all(files.map(function(f){return qcTopOne(f).catch(function(e){return {name:f.name,err:String(e.message||e)};});}));
+  var filled=[],extra=[],placed=[],errs=[];
+  res.forEach(function(x){
+    if(x.skip){errs.push(esc(x.name)+': '+x.skip);return;}
+    var t=(x.fields&&x.fields.doc_type)||'';
+    if(!t&&x.isImg)t='photo';
+    if(QC_SLOT_NAME[t]){
+      if(!qcAttach[t]){qcAttachTo(t,x.name,x.raw);placed.push(esc(x.name)+' → '+QC_SLOT_NAME[t]);}
+      else placed.push(esc(x.name)+' → '+QC_SLOT_NAME[t]+' already has a file, not replaced');
+    }else if(x.isImg&&x.send&&(t==='photo'||t==='other'||t==='letter'||!t)){qcPhotos.push(x.send);qcRenderPhotos();placed.push(esc(x.name)+' → Defect Photos');}
+    else if(x.raw)placed.push(esc(x.name)+' → read only (no matching slot)');
+    if(x.err){errs.push(esc(x.name)+': '+esc(x.err));return;}
+    var r=qcScanApply(x.fields||{});
+    r.done.forEach(function(n){if(filled.indexOf(n)<0)filled.push(n);});
+    r.extra.forEach(function(n){if(extra.indexOf(n)<0)extra.push(n);});
+  });
+  var h=filled.length?'<b>Filled:</b> '+filled.join(', ')+'. Highlighted fields: please check them before saving.':'Nothing new to fill (fields already filled, or nothing readable).';
+  if(placed.length)h+='<br><b>Attached:</b> '+placed.join(' · ');
+  if(extra.length)h+='<br>Also seen: '+extra.join(' · ');
+  if(errs.length)h+='<br><span style="color:#a52a2e">Could not read: '+errs.join(' · ')+'</span>';
+  qcScanBar(errs.length&&!filled.length&&!placed.length?'err':'',h);
+}
 function qcRenderPhotos(){var h=document.getElementById('qc_photos');h.innerHTML=qcPhotos.map(function(p,i){return '<div class="photo has" style="background-image:url('+p+')" title="Remove" onclick="qcPhotos.splice('+i+',1);qcRenderPhotos()"></div>';}).join('');}
 
 async function qcNext(){try{var r=await fetch('/complaint/next-number',{cache:'no-store'});if(r.ok){var d=await r.json();sv('qc_no',d.complaint_no);}}catch(e){}}
