@@ -71,14 +71,13 @@ _SEED_CAL = [
     (3, "MEASURING TAPE-7.5 MTR", "MI-003", "0-7.5 MTR", "0-3 MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-09-11", "2027-09-10"),
     (4, "MEASURING TAPE-15 MTR", "MI-004", "0-15 MTR", "0-3MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-09-11", "2027-09-10"),
     (5, "VERNIER CALIPER", "MI-005", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.02 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-22", "2027-10-21"),
-    (6, "VERNIER CALIPER", "M1-006", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.02 MM", "SALEM", "NIL", "EXT.", "1 YEAR", "2025-10-03", "2025-10-02"),
-    (7, "MEASURING TAPE-3 MTR", "MI-006", "0-3 MTR", "0-3MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-03", "2027-10-02"),
-    (8, "PRESSURE GAUGE", "MI-007", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
-    (9, "PRESSURE GAUGE", "MI-008", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
-    (10, "PRESSURE GAUGE", "MI-009", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
-    (11, "PRESSURE GAUGE", "MI-010", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
-    (12, "PRESSURE GAUGE", "MI-011", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
-    (13, "PRESSURE GAUGE", "MI-012", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
+    (6, "MEASURING TAPE-3 MTR", "MI-006", "0-3 MTR", "0-3MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-03", "2027-10-02"),
+    (7, "PRESSURE GAUGE", "MI-007", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
+    (8, "PRESSURE GAUGE", "MI-008", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
+    (9, "PRESSURE GAUGE", "MI-009", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
+    (10, "PRESSURE GAUGE", "MI-010", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
+    (11, "PRESSURE GAUGE", "MI-011", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
+    (12, "PRESSURE GAUGE", "MI-012", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
 ]
 # List of items inspected for the year 2026-2027 - lifting machines.
 _SEED_LIFT = [
@@ -200,6 +199,17 @@ async def ensure_tables():
             " AND code IN ('MI-006','MI-007','MI-008','MI-009','MI-010','MI-011','MI-012')"
             " AND next_due IN ('2026-10-02','2026-10-11')")
         await db.execute("INSERT INTO calib_settings (key, value) VALUES ('fix_2026_nextdue','done')"
+                         " ON CONFLICT (key) DO NOTHING")
+    # one-time (17-Dec-2026): Salem machines are not part of this register - remove them
+    # and close the gap in the Sl. No.
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='remove_salem'"):
+        await db.execute("UPDATE calib_items SET active=FALSE, updated_at=now(), updated_by='removed: Salem'"
+                         " WHERE active AND upper(COALESCE(location,'')) LIKE '%SALEM%'")
+        await db.execute(
+            "UPDATE calib_items c SET sl_no = r.rn FROM (SELECT id, row_number() OVER"
+            " (ORDER BY sl_no NULLS LAST, id) AS rn FROM calib_items WHERE active AND category='Calibration') r"
+            " WHERE c.id = r.id")
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('remove_salem','done')"
                          " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
