@@ -39,17 +39,24 @@
 .qc-scan .acts{display:flex;gap:16px;align-items:center}
 .qc-scan .a{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--acc,#0069aa);cursor:pointer;white-space:nowrap}
 .qc-scan .a:hover{text-decoration:underline}
-.qc-scan .up-big{min-width:150px;justify-content:center;background:#fff}
-.up-list{display:flex;flex-direction:column;gap:8px;margin:-4px 0 14px}
-.up-list:empty{display:none}
-.up-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff;border:1px solid var(--line-2);border-radius:10px;padding:8px 12px;font-size:13px}
-.up-row .nm{flex:1;min-width:160px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.up-row .nm small{display:block;font-weight:400;color:var(--muted);font-size:11.5px}
-.up-row select{width:auto;padding:5px 8px;font-size:12.5px}
-.up-row .b{border:1px solid var(--line-2);background:#fff;color:var(--acc-ink);border-radius:8px;padding:5px 11px;font-size:12.5px;font-weight:600;cursor:pointer}
-.up-row .b:hover{border-color:var(--acc)}
-.up-row .b.x{color:#a52a2e}
-.up-row .b[disabled]{opacity:.5;cursor:wait}
+.qc-scan{flex-direction:column;align-items:stretch}
+.qc-scan .slots{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+@media(max-width:820px){.qc-scan .slots{grid-template-columns:1fr 1fr}}
+@media(max-width:480px){.qc-scan .slots{grid-template-columns:1fr}}
+.slot{background:#fff;border:1px solid var(--line-2);border-radius:10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-height:86px}
+.slot .lab{font-size:12px;font-weight:700;color:var(--ink-2);display:flex;justify-content:space-between;align-items:center}
+.slot .lab .stt{font-weight:500;font-size:11px;color:var(--muted)}
+.slot .lab .stt.ok{color:#0a7d55}.slot .lab .stt.err{color:#a52a2e}
+.slot .file{justify-content:center}
+.slot .fn{font-size:12.5px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot .btns{display:flex;gap:6px;flex-wrap:wrap}
+.qc-scan .b{border:1px solid var(--line-2);background:#fff;color:var(--acc-ink);border-radius:8px;padding:5px 11px;font-size:12.5px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.qc-scan .b:hover{border-color:var(--acc)}
+.qc-scan .b.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.qc-scan .b.x{color:#a52a2e}
+.qc-scan .b[disabled]{opacity:.55;cursor:wait}
+.slots-foot{display:flex;justify-content:flex-end}
+.qc-scan .read-all{background:var(--acc);border-color:var(--acc);color:#fff;padding:8px 16px}
 .scan-bar{border-radius:10px;padding:10px 13px;margin-bottom:14px;font-size:13px;line-height:1.5;background:var(--blue-soft,#e4f1fb);color:var(--blue-ink,#00537f);border:1px solid #b9dcf3}
 .scan-bar.err{background:#fdecec;color:#a52a2e;border-color:#f3c2c4}
 .scan-bar.busy::before{content:"";display:inline-block;width:12px;height:12px;margin-right:8px;vertical-align:-1px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:qcspin .8s linear infinite}
@@ -72,13 +79,10 @@
 <div class="panel-body"><div class="qc"><input type="hidden" id="qc_edit" value="">
 
   <div class="qc-scan">
-    <div class="st"><b>{{ icon('camera',15) }} Upload documents / photos to fill the form</b>Upload the PO, SO, TC, invoice, complaint letter or defect photos here. Each file is read and its details are filled into the empty fields (highlighted yellow). Each file is listed below with View, Read again and where it is attached. Please check the filled fields before saving.</div>
-    <div class="acts">
-      <label class="file up-big">{{ icon('file',16) }}<span class="t">Upload</span><input type="file" accept="image/*,application/pdf" multiple hidden onchange="qcTopUpload(this)"></label>
-      <label class="a">{{ icon('camera',15) }}<span>Scan</span><input type="file" accept="image/*" capture="environment" hidden onchange="qcTopUpload(this)"></label>
-    </div>
+    <div class="st"><b>{{ icon('file',15) }} Upload documents</b>Upload the PO, SO, TC and Invoice in their own boxes. After uploading, press <strong>Read</strong> (or <strong>Read all</strong>) and the details are filled into the empty fields (highlighted yellow). Please check them before saving.</div>
+    <div class="slots" id="qc_slots"></div>
+    <div class="slots-foot"><button type="button" class="b read-all" id="qc_read_all" onclick="qcReadAll()" style="display:none">{{ icon('inspect',15) }} Read all &amp; fill</button></div>
   </div>
-  <div class="up-list" id="qc_up_list"></div>
   <div class="scan-bar" id="qc_scan_bar" style="display:none"></div>
 
   <div class="qc-sec">
@@ -271,59 +275,57 @@ async function qcScanFiles(files,label){
   await qcScanUrls(urls,label||(files.length>1?files.length+' files':files[0].name));
 }
 function qcScanPick(inp){var files=Array.from(inp.files||[]);inp.value='';if(files.length)qcScanFiles(files);}
-/* Top upload: every file is listed with View / Read / Remove. On upload each file is read,
-   empty fields are filled, and the file is attached as PO / SO / TC / Invoice or Defect Photo
-   (the user can change where it goes). */
-var QC_SLOT_NAME={po:'PO',so:'SO',tc:'TC',invoice:'Invoice'};
-var QC_UP=[];   // {id,name,raw,send,isImg,place,fields,state}
-var qcUpSeq=0;
-function qcAttachTo(key,name,data){qcAttach[key]={name:name,data:data};}
-function qcPlace(u,place){
-  // take the file out of where it was
-  if(u.place&&QC_SLOT_NAME[u.place]&&qcAttach[u.place]&&qcAttach[u.place].data===u.raw)delete qcAttach[u.place];
-  if(u.place==='photo'){var i=qcPhotos.indexOf(u.send);if(i>=0){qcPhotos.splice(i,1);qcRenderPhotos();}}
-  u.place=place;
-  if(QC_SLOT_NAME[place]){
-    QC_UP.forEach(function(o){if(o!==u&&o.place===place)o.place='';});   // one file per slot
-    qcAttachTo(place,u.name,u.raw);
-  }else if(place==='photo'&&u.isImg){qcPhotos.push(u.send);qcRenderPhotos();}
-  qcUpRender();
-}
-function qcUpRender(){
-  var h=document.getElementById('qc_up_list');
-  h.innerHTML=QC_UP.map(function(u){
-    var opts=[['','Not attached'],['po','PO'],['so','SO'],['tc','TC'],['invoice','Invoice']];
-    if(u.isImg)opts.push(['photo','Defect photo']);
-    var st=u.state==='busy'?'Reading…':(u.state==='err'?'<span style="color:#a52a2e">Could not read</span>':(u.state==='done'?'Read':''));
-    return '<div class="up-row"><div class="nm">'+esc(u.name)+'<small>'+st+'</small></div>'+
-      '<select title="Attach as" onchange="qcUpMove('+u.id+',this.value)">'+opts.map(function(o){return '<option value="'+o[0]+'"'+(o[0]===(u.place||'')?' selected':'')+'>'+o[1]+'</option>';}).join('')+'</select>'+
-      '<button type="button" class="b" onclick="qcUpView('+u.id+')">View</button>'+
-      '<button type="button" class="b" onclick="qcUpRead('+u.id+')"'+(u.state==='busy'?' disabled':'')+'>Read</button>'+
-      '<button type="button" class="b x" title="Remove" onclick="qcUpDel('+u.id+')">✕</button></div>';
+/* Document slots at the top: PO / SO / TC / Invoice, one file each.
+   Upload -> View / Read / remove.  Read (or Read all) fills the EMPTY fields. */
+var QC_SLOTS=[['po','PO'],['so','SO'],['tc','TC'],['invoice','Invoice']];
+var QC_DOC={};   // key -> {name,raw,send,isImg,state,fields,error}
+function qcSlotsRender(){
+  var h=document.getElementById('qc_slots');if(!h)return;
+  h.innerHTML=QC_SLOTS.map(function(k){var key=k[0],d=QC_DOC[key];
+    if(!d)return '<div class="slot"><div class="lab">'+k[1]+'</div>'+
+      '<label class="file"><input type="file" accept="image/*,application/pdf" hidden onchange="qcSlotPick(this,\''+key+'\')">'+
+      '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg><span class="t">Upload</span></label></div>';
+    var st=d.state==='busy'?'<span class="stt">Reading…</span>':d.state==='done'?'<span class="stt ok">Read ✓</span>':d.state==='err'?'<span class="stt err">Not read</span>':'<span class="stt">Uploaded</span>';
+    return '<div class="slot"><div class="lab">'+k[1]+st+'</div><div class="fn" title="'+esc(d.name)+'">'+esc(d.name)+'</div>'+
+      '<div class="btns"><button type="button" class="b" onclick="qcSlotView(\''+key+'\')">View</button>'+
+      '<button type="button" class="b pri" onclick="qcSlotRead(\''+key+'\')"'+(d.state==='busy'?' disabled':'')+'>Read</button>'+
+      '<button type="button" class="b x" title="Remove" onclick="qcSlotDel(\''+key+'\')">✕</button></div></div>';
   }).join('');
+  document.getElementById('qc_read_all').style.display=Object.keys(QC_DOC).length?'':'none';
 }
-function qcUpGet(id){return QC_UP.filter(function(u){return u.id===id;})[0];}
-function qcUpMove(id,place){var u=qcUpGet(id);if(u)qcPlace(u,place);}
-function qcUpDel(id){var u=qcUpGet(id);if(!u)return;qcPlace(u,'');QC_UP=QC_UP.filter(function(o){return o!==u;});qcUpRender();}
-function qcUpView(id){var u=qcUpGet(id);if(!u)return;
-  try{var bin=atob(u.raw.split(',')[1]),arr=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
-    var mime=(u.raw.match(/^data:([^;]+)/)||[])[1]||(u.isImg?'image/jpeg':'application/pdf');
-    window.open(URL.createObjectURL(new Blob([arr],{type:mime})),'_blank');}catch(e){toast('err','Could not open the file');}}
-async function qcUpScan(u){
-  u.state='busy';qcUpRender();
+async function qcSlotPick(inp,key){
+  var f=inp.files&&inp.files[0];inp.value='';if(!f)return;
+  var isImg=/^image\//.test(f.type), isPdf=f.type==='application/pdf'||/\.pdf$/i.test(f.name);
+  if(!isImg&&!isPdf){toast('err','Please upload a photo or PDF');return;}
+  if(isPdf&&f.size>8*1024*1024){toast('err','PDF is larger than 8 MB');return;}
   try{
-    var r=await fetch('/complaint/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:[u.send]})});
-    var d={};try{d=await r.json();}catch(e){}
-    if(!r.ok)throw new Error(d.detail||('Scan failed ('+r.status+')'));
-    u.fields=d.fields||{};u.state='done';
-  }catch(e){u.state='err';u.error=String(e.message||e);}
-  qcUpRender();return u;
+    var raw=await qcReadRaw(f);if(isPdf)raw=raw.replace(/^data:[^;]*;/,'data:application/pdf;');
+    var send=isImg?await qcShrink(f):raw;
+    QC_DOC[key]={name:f.name,raw:isImg?send:raw,send:send,isImg:isImg,state:''};
+    qcAttach[key]={name:f.name,data:QC_DOC[key].raw};
+    qcSlotsRender();
+  }catch(e){toast('err','Could not open the file');}
 }
-function qcUpReport(list){
+function qcSlotDel(key){delete QC_DOC[key];delete qcAttach[key];qcSlotsRender();}
+function qcSlotView(key){var d=QC_DOC[key];if(!d)return;
+  try{var bin=atob(d.raw.split(',')[1]),arr=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)arr[i]=bin.charCodeAt(i);
+    var mime=(d.raw.match(/^data:([^;]+)/)||[])[1]||'application/pdf';
+    window.open(URL.createObjectURL(new Blob([arr],{type:mime})),'_blank');}catch(e){toast('err','Could not open the file');}}
+async function qcDocScan(d){
+  d.state='busy';qcSlotsRender();
+  try{
+    var r=await fetch('/complaint/scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({files:[d.send]})});
+    var j={};try{j=await r.json();}catch(e){}
+    if(!r.ok)throw new Error(j.detail||('Scan failed ('+r.status+')'));
+    d.fields=j.fields||{};d.state='done';
+  }catch(e){d.state='err';d.error=String(e.message||e);}
+  qcSlotsRender();
+}
+function qcDocReport(list){
   var filled=[],extra=[],errs=[];
-  list.forEach(function(u){
-    if(u.state==='err'){errs.push(esc(u.name)+': '+esc(u.error||''));return;}
-    var r=qcScanApply(u.fields||{});
+  list.forEach(function(x){var d=x[1];
+    if(d.state==='err'){errs.push(x[0]+': '+esc(d.error||''));return;}
+    var r=qcScanApply(d.fields||{});
     r.done.forEach(function(n){if(filled.indexOf(n)<0)filled.push(n);});
     r.extra.forEach(function(n){if(extra.indexOf(n)<0)extra.push(n);});
   });
@@ -332,34 +334,19 @@ function qcUpReport(list){
   if(errs.length)h+='<br><span style="color:#a52a2e">Could not read: '+errs.join(' · ')+'</span>';
   qcScanBar(errs.length&&!filled.length?'err':'',h);
 }
-async function qcUpRead(id){var u=qcUpGet(id);if(!u)return;
-  qcScanBar('busy','Reading '+esc(u.name)+'…');await qcUpScan(u);qcUpReport([u]);}
-async function qcTopUpload(inp){
-  var files=Array.from(inp.files||[]).slice(0,8);inp.value='';if(!files.length)return;
-  var added=[],skipped=[];
-  for(var i=0;i<files.length;i++){var f=files[i];
-    var isImg=/^image\//.test(f.type), isPdf=f.type==='application/pdf'||/\.pdf$/i.test(f.name);
-    if(!isImg&&!isPdf){skipped.push(esc(f.name)+': not a photo or PDF');continue;}
-    if(isPdf&&f.size>8*1024*1024){skipped.push(esc(f.name)+': larger than 8 MB');continue;}
-    try{
-      var raw=await qcReadRaw(f);if(isPdf)raw=raw.replace(/^data:[^;]*;/,'data:application/pdf;');
-      var send=isImg?await qcShrink(f):raw;
-      var u={id:++qcUpSeq,name:f.name,raw:isImg?send:raw,send:send,isImg:isImg,place:'',state:''};
-      QC_UP.push(u);added.push(u);
-    }catch(e){skipped.push(esc(f.name)+': could not open');}
-  }
-  qcUpRender();
-  if(!added.length){qcScanBar('err','Could not use: '+skipped.join(' · '));return;}
-  qcScanBar('busy','Reading '+(added.length>1?added.length+' files':esc(added[0].name))+'… this takes a few seconds.');
-  await Promise.all(added.map(qcUpScan));
-  added.forEach(function(u){            // attach where the scan says it belongs
-    var t=(u.fields&&u.fields.doc_type)||'';
-    if(QC_SLOT_NAME[t]&&!qcAttach[t])qcPlace(u,t);
-    else if(u.isImg&&!QC_SLOT_NAME[t])qcPlace(u,'photo');
-  });
-  qcUpReport(added);
-  if(skipped.length){var b=document.getElementById('qc_scan_bar');b.innerHTML+='<br><span style="color:#a52a2e">Skipped: '+skipped.join(' · ')+'</span>';}
+function qcSlotName(key){var k=QC_SLOTS.filter(function(x){return x[0]===key;})[0];return k?k[1]:key;}
+async function qcSlotRead(key){var d=QC_DOC[key];if(!d)return;
+  qcScanBar('busy','Reading the '+qcSlotName(key)+'… this takes a few seconds.');
+  await qcDocScan(d);qcDocReport([[qcSlotName(key),d]]);}
+async function qcReadAll(){
+  var keys=Object.keys(QC_DOC);if(!keys.length)return;
+  var btn=document.getElementById('qc_read_all');btn.disabled=true;
+  qcScanBar('busy','Reading '+keys.map(qcSlotName).join(', ')+'… this takes a few seconds.');
+  await Promise.all(keys.map(function(k){return qcDocScan(QC_DOC[k]);}));
+  qcDocReport(keys.map(function(k){return [qcSlotName(k),QC_DOC[k]];}));
+  btn.disabled=false;
 }
+qcSlotsRender();
 function qcRenderPhotos(){var h=document.getElementById('qc_photos');h.innerHTML=qcPhotos.map(function(p,i){return '<div class="photo has" style="background-image:url('+p+')" title="Remove" onclick="qcPhotos.splice('+i+',1);qcRenderPhotos()"></div>';}).join('');}
 
 async function qcNext(){try{var r=await fetch('/complaint/next-number',{cache:'no-store'});if(r.ok){var d=await r.json();sv('qc_no',d.complaint_no);}}catch(e){}}
@@ -372,7 +359,7 @@ async function qcReset(scroll){
   setPill('qc_source','qc_source_v','Customer');setPill('qc_mill','qc_mill_v','');setPill('qc_vendor','qc_vendor_v','');setPill('qc_status','qc_status_v','Open');
   qcAttach={};qcPhotos=[];qcRenderPhotos();
   qcScanBar('','');document.querySelectorAll('.qc .scan-fill').forEach(function(e){e.classList.remove('scan-fill');});
-  QC_UP=[];qcUpRender();
+  QC_DOC={};qcSlotsRender();
   sv('qc_date',today());
   var _cc=document.getElementById('qc_email_cc');if(_cc)_cc.checked=true;
   await qcNext();
