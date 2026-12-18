@@ -50,6 +50,21 @@ table.mtx tr.rowact:hover td{background:#eef3fb}
 a.cellbtn{text-decoration:none}
 .flt{display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap}
 .flt input,.flt select{padding:7px 10px;border:1px solid var(--line-2);border-radius:8px;font-size:12.5px;font-family:inherit;background:#fff}
+.gal-tabs{display:inline-flex;border:1px solid var(--line-2);border-radius:9px;overflow:hidden}
+.gtab{border:none;background:#fff;padding:6px 16px;font-weight:700;font-size:12.5px;cursor:pointer;color:#1f3b5b;font-family:inherit}
+.gtab.on{background:#1f3b5b;color:#fff}
+.gal-grp{border:1px solid var(--line);border-radius:11px;margin-bottom:12px;overflow:hidden}
+.gal-grp>summary{list-style:none;cursor:pointer;padding:11px 14px;background:#f3f7fc;font-weight:700;font-size:13px;display:flex;align-items:center;gap:10px}
+.gal-grp>summary::-webkit-details-marker{display:none}
+.gal-grp>summary .cnt{font-size:11px;font-weight:700;color:#1f3b5b;background:#e6eefb;border-radius:20px;padding:1px 9px}
+.gal-rows{padding:2px 0}
+.gal-row{display:flex;align-items:center;gap:10px;padding:8px 14px;border-top:1px solid var(--line);font-size:12.5px;flex-wrap:wrap}
+.gal-row .mc{font-weight:700;min-width:150px}
+.gal-row .kd{font-size:10px;font-weight:700;border-radius:20px;padding:1px 8px}
+.kd-d{background:#e7f0fb;color:#1f3b5b}.kd-q{background:#efe7fb;color:#5b3b7d}
+.gal-row .dt{color:var(--muted)}.gal-row .sp{flex:1}
+.gal-row .fn{color:var(--muted);font-size:11px}
+.gal-row a.open{color:#0a66c2;font-weight:700;text-decoration:none;white-space:nowrap}
 </style>
 
 <div class="page-head"><h1>Maintenance Board</h1><p id="b_sub">Loading…</p>
@@ -84,6 +99,18 @@ a.cellbtn{text-decoration:none}
     <thead><tr><th style="width:52px">S.No</th><th>Date</th><th>Machine Name</th><th>Category</th><th>Status</th><th>Assigned To</th></tr></thead>
     <tbody id="mtx_pm"><tr><td colspan="6" style="padding:18px;color:var(--muted)">Loading…</td></tr></tbody>
   </table></div>
+</div></div>
+
+<div class="panel" style="margin-top:16px"><div class="panel-body">
+  <div class="sect-h" style="margin-top:0">{{ icon('clipboard',16) }} Maintenance Report
+    <span class="sp" style="flex:1"></span>
+    <span class="gal-tabs">
+      <button type="button" id="gt_week" class="gtab on" onclick="galSet('week')">Weekly</button>
+      <button type="button" id="gt_month" class="gtab" onclick="galSet('month')">Monthly</button>
+    </span>
+  </div>
+  <p id="gal_sub" style="font-size:12px;color:var(--muted);margin:2px 0 12px">Loading reports…</p>
+  <div id="gal_body"></div>
 </div></div>
 </div>
 
@@ -307,7 +334,42 @@ async function previewWA(){
   var lines=items.map(function(x){return x.state.toUpperCase()+': '+x.asset+' — '+(x.title||'')+'  →  '+(x.to||'no mobile')+'  ['+x.result+']';});
   alert('WhatsApp reminder preview ('+d.today+')\n(dry run — nothing sent)\n\n'+lines.join('\n'));
 }
+// ---- Maintenance Report gallery (existing PM report PDFs from OneDrive) ----
+var GAL_PERIOD='week';
+function galSet(p){if(p===GAL_PERIOD)return;GAL_PERIOD=p;
+  document.getElementById('gt_week').classList.toggle('on',p==='week');
+  document.getElementById('gt_month').classList.toggle('on',p==='month');
+  loadGallery();}
+async function loadGallery(){
+  var sub=document.getElementById('gal_sub'),body=document.getElementById('gal_body');
+  sub.textContent='Loading '+(GAL_PERIOD==='week'?'weekly':'monthly')+' reports…';body.innerHTML='';
+  try{
+    var r=await fetch('/maint/report-gallery?period='+GAL_PERIOD+'&limit='+(GAL_PERIOD==='week'?10:6),{cache:'no-store'});
+    if(r.status===401){location.href='/login';return;}
+    var d=await r.json();
+    if(!d.ok){sub.innerHTML='Could not load reports'+(d.error?(' ('+esc(d.error)+')'):'')+'. <a href="#" onclick="loadGallery();return false" style="color:#0a66c2;font-weight:700">Retry</a>';return;}
+    renderGallery(d);
+  }catch(e){sub.innerHTML='Could not load reports. <a href="#" onclick="loadGallery();return false" style="color:#0a66c2;font-weight:700">Retry</a>';}
+}
+function renderGallery(d){
+  var sub=document.getElementById('gal_sub'),body=document.getElementById('gal_body');
+  var groups=d.groups||[];
+  sub.textContent=d.total+' PM report'+(d.total===1?'':'s')+' in OneDrive · grouped by '+(d.period==='month'?'month':'week');
+  if(!groups.length){body.innerHTML='<p style="color:var(--muted);font-size:12.5px">No PM report PDFs found in OneDrive yet.</p>';return;}
+  body.innerHTML=groups.map(function(g,gi){
+    var rows=(g.reports||[]).map(function(r){
+      var kd=r.kind==='Quarterly'?'<span class="kd kd-q">Quarterly</span>':'<span class="kd kd-d">Daily</span>';
+      return '<div class="gal-row"><span class="mc">'+esc(r.machine)+'</span>'+kd
+        +'<span class="dt">'+fmtDue(r.date)+'</span><span class="sp"></span>'
+        +'<span class="fn">'+esc(r.name)+'</span> '
+        +'<a class="open" href="/maint/report-file?id='+encodeURIComponent(r.id)+'" target="_blank" rel="noopener">Open</a></div>';
+    }).join('');
+    return '<details class="gal-grp"'+(gi===0?' open':'')+'><summary>'+esc(g.label)
+      +'<span class="cnt">'+g.count+'</span></summary><div class="gal-rows">'+rows+'</div></details>';
+  }).join('');
+}
 document.getElementById('scrim').addEventListener('click',function(e){if(e.target===this)closeM();});
 load();
+loadGallery();
 </script>
 {% endblock %}

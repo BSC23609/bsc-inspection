@@ -8846,3 +8846,129 @@ async def admin_reseed(token: str = Query(default="")):
     except Exception:
         pass
     return _json({"ok": True, **res})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  REPORT GALLERY — existing PM report PDFs from OneDrive, grouped by week/month
+#  Backs the "Maintenance Report" section on the Maintenance Board page.
+# ─────────────────────────────────────────────────────────────────────────────
+_GAL_SUBS = ("Daily Preventive Maintenance", "Quarterly Preventive Maintenance")
+_GAL_DATE_RES = (
+    re.compile(r'(?<!\d)(\d{2})[-_.](\d{2})[-_.](\d{4})(?!\d)'),   # dd-mm-yyyy
+    re.compile(r'(?<!\d)(\d{2})[-_.](\d{2})[-_.](\d{2})(?!\d)'),   # dd-mm-yy
+    re.compile(r'(?<!\d)(\d{2})(\d{2})(\d{4})(?!\d)'),             # ddmmyyyy  (APM / PMC)
+)
+
+def _gal_parse_date(fname: str):
+    """Pull a date out of a PM report filename. Handles dd-mm-yy_<code>_pm.pdf,
+    APM-001_high_02012026_report.pdf and PMC_M-C-002_01012026.pdf. Returns date|None."""
+    s = fname or ""
+    for rx in _GAL_DATE_RES:
+        m = rx.search(s)
+        if not m:
+            continue
+        d, mo, y = (int(g) for g in m.groups())
+        if y < 100:
+            y += 2000
+        try:
+            return date(y, mo, d)
+        except ValueError:
+            continue
+    # yyyy-mm-dd fallback
+    m = re.search(r'(?<!\d)(\d{4})[-_.](\d{2})[-_.](\d{2})(?!\d)', s)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            pass
+    return None
+
+
+@router.get("/report-gallery")
+async def report_gallery(period: str = Query(default="week"),
+                         limit: int = Query(default=8),
+                         emp: dict = Depends(require_employee)):
+    """List existing PM report PDFs filed in OneDrive, grouped by ISO week (period=week)
+    or by calendar month (period=month). Scans each machine's Daily & Quarterly PM
+    sub-folders under <base>/Maintenance/Reports. Each report carries {machine,name,id,
+    date,sub} so the UI opens it via /maint/report-file?id=... Returns the most recent
+    `limit` groups."""
+    period = "month" if str(period).lower().startswith("m") else "week"
+    try:
+        tok = await graph.get_token()
+    except Exception as e:  # noqa: BLE001
+        return _json({"ok": False, "error": f"OneDrive auth failed: {str(e)[:120]}",
+                      "period": period, "groups": []})
+    base = f"{ONEDRIVE_BASE}/Maintenance/Reports"
+    try:
+        machines = [m for m in await graph.list_children(tok, base) if m.get("is_folder")]
+    except Exception as e:  # noqa: BLE001
+        return _json({"ok": False, "error": f"OneDrive list failed: {str(e)[:120]}",
+                      "period": period, "groups": []})
+
+    async def _scan(m):
+        rows, mname = [], (m.get("name") or "")
+        for sub in _GAL_SUBS:
+            try:
+                items = await graph.list_children(tok, f"{base}/{mname}/{sub}")
+            except Exception:  # noqa: BLE001
+                continue
+            for f in items:
+                nm = f.get("name") or ""
+                if f.get("is_folder") or not nm.lower().endswith(".pdf"):
+                    continue
+                dt = _gal_parse_date(nm)
+                if not dt:
+                    continue
+                rows.append({"machine": mname, "name": nm, "id": f.get("id"),
+                             "date": dt.isoformat(),
+                             "kind": ("Daily" if sub.startswith("Daily") else "Quarterly")})
+        return rows
+
+    all_rows = []
+    for res in await asyncio.gather(*[_scan(m) for m in machines], return_exceptions=True):
+        if isinstance(res, list):
+            all_rows.extend(res)
+
+    groups: dict = {}
+    for r in all_rows:
+        d = date.fromisoformat(r["date"])
+        if period == "week":
+            iso = d.isocalendar()
+            wk_start = d - timedelta(days=d.weekday())
+            wk_end = wk_start + timedelta(days=6)
+            key = f"{iso[0]}-W{iso[1]:02d}"
+            label = (f"Week {iso[1]}, {iso[0]} · "
+                     f"{wk_start.strftime('%d %b')}–{wk_end.strftime('%d %b')}")
+            sortk = wk_start.isoformat()
+        else:
+            key = d.strftime("%Y-%m")
+            label = d.strftime("%B %Y")
+            sortk = d.strftime("%Y-%m-01")
+        g = groups.setdefault(key, {"key": key, "label": label, "_sort": sortk, "reports": []})
+        g["reports"].append(r)
+
+    out = sorted(groups.values(), key=lambda g: g["_sort"], reverse=True)
+    for g in out:
+        g["reports"].sort(key=lambda r: (r["date"], r["machine"]), reverse=True)
+        g["count"] = len(g["reports"])
+        g.pop("_sort", None)
+    out = out[:max(1, int(limit or 8))]
+    return _json({"ok": True, "period": period, "total": len(all_rows), "groups": out})
+
+
+@router.get("/report-file")
+async def report_file(id: str = Query(...), dl: int = Query(default=0),
+                      emp: dict = Depends(require_employee)):
+    """Stream a PM report PDF from OneDrive by its drive item id, so the gallery opens a
+    report inline without exposing SharePoint. dl=1 forces a download."""
+    if not id:
+        raise HTTPException(400, "missing id")
+    tok = await graph.get_token()
+    raw = await graph.download_item(tok, id)
+    if not raw:
+        raise HTTPException(404, "report not found")
+    disp = "attachment" if dl else "inline"
+    return Response(content=raw, media_type="application/pdf",
+                    headers={"Content-Disposition": f'{disp}; filename="report.pdf"',
+                             "Cache-Control": "private, max-age=300"})
