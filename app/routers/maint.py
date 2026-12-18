@@ -2892,11 +2892,38 @@ def _safe_code(code: str) -> str:
     return (re.sub(r'[\\/:*?"<>|]+', "-", (code or "ASSET")).strip() or "ASSET")
 
 
+# Annual PM serial order (BSCQMS-PRD-005): each machine folder is prefixed with its
+# 2-digit schedule serial so OneDrive lists them 1..26 exactly like the schedule.
+# M-C-020 is two machines — 17 Transformer 800 KVA, 26 Semi-Gantry Crane — resolved by
+# name. Machines not in the schedule keep an un-prefixed folder name.
+_MACHINE_SERIAL = {
+    "M-C-001": 1, "M-C-002": 2, "EOT-002": 3, "EOT-001": 4, "M-C-003": 5,
+    "EOT-004": 6, "EOT-006": 7, "EOT-005": 8, "M-C-005": 9, "M-C-007": 10,
+    "M-C-006": 11, "M-C-008": 12, "DG-001": 13, "DG-002": 14, "M-C-010": 15,
+    "M-C-011": 16, "EOT-007": 18, "EOT-008": 19, "EOT-003": 20, "EOT-009": 21,
+    "M-C-015": 22, "M-C-017": 23, "M-C-018": 24, "M-C-019": 25,
+}
+
+
+def _machine_serial(code: str, name: str):
+    """The machine's Annual PM serial number, or None if it isn't in the schedule."""
+    sc = _safe_code(code)
+    if sc == "M-C-020":          # two machines share this code
+        nm = (name or "").lower()
+        return 17 if ("transformer" in nm or "800" in nm) else 26
+    return _MACHINE_SERIAL.get(sc)
+
+
 def _machine_folder(code: str, name: str) -> str:
-    """One folder per machine, e.g. 'M-C-005 TMT BENDING M-C 8 MM TO 32 MM'."""
+    """One folder per machine, prefixed with its Annual PM serial number so OneDrive
+    follows the schedule order, e.g. '09 M-C-005 TMT BENDING M-C 8 MM TO 32 MM'. A
+    machine not in the schedule keeps an un-prefixed name (unchanged behaviour)."""
     seg = f"{_safe_code(code)} {name or ''}".strip()
     seg = re.sub(r'[\\/:*?"<>|]+', "-", seg)
     seg = re.sub(r"\s+", " ", seg).strip()
+    sl = _machine_serial(code, name)
+    if sl:
+        seg = f"{sl:02d} {seg}"
     return seg[:120] or _safe_code(code)
 
 
