@@ -209,8 +209,8 @@ function clRender(){
     var dl=x.days_left, stt='<span class="st '+x.status+'">'+CL_ST[x.status]+'</span>'+
       (x.status==='overdue'?'<br><small style="color:#c23438">'+(-dl)+' days</small>':x.status==='due'?'<br><small>'+dl+' days</small>':'');
     var c=certs[x.id]||[], acts='<div class="acts">'+
-      (c.length?'<a class="cl-b sm" target="_blank" href="/calib/doc/'+c[0].id+'">Cert</a>':'')+
-      (CL.is_admin?'<button class="cl-b sm pri" onclick="clRec('+x.id+')">Record</button><button class="cl-b sm" onclick="clEdit('+x.id+')">Edit</button><button class="cl-b sm x" onclick="clDel('+x.id+')">✕</button>':'')+'</div>';
+      (c.length?'<a class="cl-b sm pri" target="_blank" title="'+esc(c[0].title||c[0].file_name)+'" href="/calib/doc/'+c[0].id+'">View</a>':'<span class="cl-b sm" style="opacity:.45;cursor:default" title="No certificate uploaded yet">No cert</span>')+
+      (CL.is_admin?'<button class="cl-b sm" onclick="clRec('+x.id+')">Record</button><button class="cl-b sm" onclick="clEdit('+x.id+')">Edit</button><button class="cl-b sm x" onclick="clDel('+x.id+')">✕</button>':'')+'</div>';
     var cells=cal?[x.sl_no,esc(x.description),esc(x.code),esc(x.range_),esc(x.tolerance),esc(x.parameter),esc(x.least_count),esc(x.location),
         esc([x.internal,x.external].filter(function(v){return v&&v!=='NIL';}).join(' / ')||'–'),esc(x.frequency),fd(x.last_date),'<b>'+fd(x.next_due)+'</b>',stt,acts]
       :[x.sl_no,esc(x.description),esc(x.make),esc(x.code),esc(x.location),fd(x.last_date),'<b>'+fd(x.next_due)+'</b>',stt,acts];

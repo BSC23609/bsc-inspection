@@ -98,6 +98,15 @@ _SEED_LIFT = [
     (13, "3.2 T - Semi Gantry Crane", "Amsak Cranes", "4503", "B' Shed", "2026-10-07", "2027-10-06"),
     (14, "35.0 T - Transfer Trolley", "Nil", "TT-02", "Near Office", None, None),
 ]
+# Certificates received from Hi Tech Calibration (code, certificate no.)
+_CERTS_2026 = [
+    ("MI-001", "HT/CC/260911-04/001"), ("MI-002", "HT/CC/260911-04/002"),
+    ("MI-003", "HT/CC/260911-39/001"), ("MI-004", "HT/CC/260911-04/003"),
+    ("MI-005", "HT/CC/261022-11/001"), ("M1-006", "HT/CC/260911-04/005"),
+    ("MI-007", "HT/CC/261010-18/005"), ("MI-008", "HT/CC/261010-18/001"),
+    ("MI-009", "HT/CC/261010-18/003"), ("MI-010", "HT/CC/261010-18/006"),
+    ("MI-011", "HT/CC/261010-18/004"), ("MI-012", "HT/CC/261010-18/002"),
+]
 _SEED_DOCS = [
     ("Calibration", "Master List of IMTE (BSQMS-QUA-PMP-003, Rev 01)",
      "Master_List_of_IMTE_BSQMS-QUA-PMP-003.xlsx",
@@ -229,6 +238,25 @@ async def ensure_tables():
         await db.execute("UPDATE calib_items SET location='CHENNAI', updated_at=now(),"
                          " updated_by='fix: M1-006 location' WHERE code='M1-006' AND category='Calibration'")
         await db.execute("INSERT INTO calib_settings (key, value) VALUES ('fix_m1006_chennai','done')"
+                         " ON CONFLICT (key) DO NOTHING")
+    # 18-Dec-2026: Hi Tech Calibration certificates (one scanned PDF per instrument),
+    # attached to each item by its code so "View" on that row opens its own certificate.
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='certs_2026_12_18'"):
+        cdir = SEED_DIR / "certs"
+        for code, certno in _CERTS_2026:
+            fn = f"Calibration_Certificate_{code}.pdf"
+            p = cdir / fn
+            iid = await db.fetchval("SELECT id FROM calib_items WHERE category='Calibration' AND active"
+                                    " AND code=$1 ORDER BY id LIMIT 1", code)
+            if not (p.exists() and iid):
+                continue
+            if await db.fetchval("SELECT 1 FROM calib_docs WHERE item_id=$1 AND file_name=$2", iid, fn):
+                continue
+            await db.execute(
+                "INSERT INTO calib_docs (category, item_id, title, file_name, mime, data, uploaded_by)"
+                " VALUES ('Calibration',$1,$2,$3,'application/pdf',$4,'import')",
+                iid, f"Calibration certificate {code} ({certno})", fn, p.read_bytes())
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('certs_2026_12_18','done')"
                          " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
