@@ -104,6 +104,9 @@ a.cellbtn{text-decoration:none}
 <div class="panel" style="margin-top:16px"><div class="panel-body">
   <div class="sect-h" style="margin-top:0">{{ icon('clipboard',16) }} Maintenance Report
     <span class="sp" style="flex:1"></span>
+    <input type="date" id="gal_date" onchange="loadGallery()" title="Search a date"
+      style="padding:6px 9px;border:1px solid var(--line-2);border-radius:8px;font-size:12.5px;font-family:inherit">
+    <a href="#" id="gal_clear" onclick="galClearDate();return false" style="display:none;font-size:12px;color:#0a66c2;font-weight:600">Clear</a>
     <span class="gal-tabs">
       <button type="button" id="gt_week" class="gtab on" onclick="galSet('week')">Weekly</button>
       <button type="button" id="gt_month" class="gtab" onclick="galSet('month')">Monthly</button>
@@ -340,11 +343,14 @@ function galSet(p){if(p===GAL_PERIOD)return;GAL_PERIOD=p;
   document.getElementById('gt_week').classList.toggle('on',p==='week');
   document.getElementById('gt_month').classList.toggle('on',p==='month');
   loadGallery();}
+function galClearDate(){var el=document.getElementById('gal_date');if(el)el.value='';loadGallery();}
 async function loadGallery(){
   var sub=document.getElementById('gal_sub'),body=document.getElementById('gal_body');
+  var dv=(document.getElementById('gal_date')||{}).value||'';
+  var cl=document.getElementById('gal_clear');if(cl)cl.style.display=dv?'':'none';
   sub.textContent='Loading '+(GAL_PERIOD==='week'?'weekly':'monthly')+' reports…';body.innerHTML='';
   try{
-    var r=await fetch('/maint/report-gallery?period='+GAL_PERIOD+'&limit='+(GAL_PERIOD==='week'?10:6),{cache:'no-store'});
+    var r=await fetch('/maint/report-gallery?period='+GAL_PERIOD+'&limit='+(GAL_PERIOD==='week'?10:6)+(dv?('&on='+dv):''),{cache:'no-store'});
     if(r.status===401){location.href='/login';return;}
     var d=await r.json();
     if(!d.ok){sub.innerHTML='Could not load reports'+(d.error?(' ('+esc(d.error)+')'):'')+'. <a href="#" onclick="loadGallery();return false" style="color:#0a66c2;font-weight:700">Retry</a>';return;}
@@ -355,7 +361,8 @@ function renderGallery(d){
   var sub=document.getElementById('gal_sub'),body=document.getElementById('gal_body');
   var groups=d.groups||[];
   sub.textContent=d.total+' PM report'+(d.total===1?'':'s')+' in OneDrive · grouped by '+(d.period==='month'?'month':'week');
-  if(!groups.length){body.innerHTML='<p style="color:var(--muted);font-size:12.5px">No PM report PDFs found in OneDrive yet.</p>';return;}
+  if(!groups.length){var dv=(document.getElementById('gal_date')||{}).value;
+    body.innerHTML='<p style="color:var(--muted);font-size:12.5px">'+(dv?('No daily PM reports for the '+(d.period==='month'?'month':'week')+' of '+esc(dv)+'.'):'No daily PM reports found in OneDrive yet.')+'</p>';return;}
   body.innerHTML=groups.map(function(g,gi){
     var rows=(g.reports||[]).map(function(r){
       var kd=r.kind==='Quarterly'?'<span class="kd kd-q">Quarterly</span>':'<span class="kd kd-d">Daily</span>';

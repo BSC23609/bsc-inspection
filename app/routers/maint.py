@@ -8887,12 +8887,14 @@ def _gal_parse_date(fname: str):
 @router.get("/report-gallery")
 async def report_gallery(period: str = Query(default="week"),
                          limit: int = Query(default=8),
+                         on: str = Query(default=""),
                          emp: dict = Depends(require_employee)):
-    """List existing PM report PDFs filed in OneDrive, grouped by ISO week (period=week)
-    or by calendar month (period=month). Scans each machine's Daily & Quarterly PM
-    sub-folders under <base>/Maintenance/Reports. Each report carries {machine,name,id,
-    date,sub} so the UI opens it via /maint/report-file?id=... Returns the most recent
-    `limit` groups."""
+    """List existing DAILY PM report PDFs filed in OneDrive, grouped by ISO week
+    (period=week) or by calendar month (period=month). Scans each machine's Daily PM
+    sub-folder under <base>/Maintenance/Reports. Each report carries {machine,name,id,
+    date} so the UI opens it via /maint/report-file?id=... Returns the most recent
+    `limit` groups, or — when `on`=YYYY-MM-DD is given — only the week/month that
+    contains that date (date search)."""
     period = "month" if str(period).lower().startswith("m") else "week"
     try:
         tok = await graph.get_token()
@@ -8906,9 +8908,8 @@ async def report_gallery(period: str = Query(default="week"),
         return _json({"ok": False, "error": f"OneDrive list failed: {str(e)[:120]}",
                       "period": period, "groups": []})
 
-    # Weekly report shows Daily PM only; Monthly report shows Quarterly PM only.
-    subs = (("Daily Preventive Maintenance",) if period == "week"
-            else ("Quarterly Preventive Maintenance",))
+    # Daily PM reports only, for both the Weekly and Monthly views.
+    subs = ("Daily Preventive Maintenance",)
 
     async def _scan(m):
         rows, mname = [], (m.get("name") or "")
@@ -8957,8 +8958,23 @@ async def report_gallery(period: str = Query(default="week"),
         g["reports"].sort(key=lambda r: (r["date"], r["machine"]), reverse=True)
         g["count"] = len(g["reports"])
         g.pop("_sort", None)
-    out = out[:max(1, int(limit or 8))]
-    return _json({"ok": True, "period": period, "total": len(all_rows), "groups": out})
+    # Date search: keep only the week/month that contains `on` (YYYY-MM-DD).
+    pin = None
+    if on:
+        try:
+            pd = date.fromisoformat(on[:10])
+            if period == "week":
+                iso = pd.isocalendar()
+                pin = f"{iso[0]}-W{iso[1]:02d}"
+            else:
+                pin = pd.strftime("%Y-%m")
+        except ValueError:
+            pin = None
+    if pin:
+        out = [g for g in out if g["key"] == pin]
+    else:
+        out = out[:max(1, int(limit or 8))]
+    return _json({"ok": True, "period": period, "on": on, "total": len(all_rows), "groups": out})
 
 
 @router.get("/report-file")
