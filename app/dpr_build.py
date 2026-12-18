@@ -1,6 +1,6 @@
 """Daily Production Report builder: SAP schedule-execution CSVs -> rows per machine."""
 import csv, io, re
-from datetime import datetime, date, time
+from datetime import datetime, date, time, timedelta
 
 MACHINES = [  # (code, sheet name, report title)
     ("MACHINE02 (MDS)", "CTL-2 (01-06 MM)", "DAILY PRODUCTION REPORT CTL-2"),
@@ -80,7 +80,8 @@ def build_rows(lines, so=None, cust=None, slp=None, start=date(2026, 1, 1), end=
             plan_qty=round(pq, 3) if pq is not None else None,
             batch=batch, poc=poc, process=status,
             cin=_t(l0.get("L_U_MSTime")), cout=_t(l0.get("L_U_METime")),
-            doc=int(de), customer=(l0.get("H_U_CardName") or "").strip()))
+            doc=int(de), docnum=(l0.get("H_DocNum") or de), customer=(l0.get("H_U_CardName") or "").strip(),
+            kind={"J": "Job work", "T": "Own stock", "O": "Against order"}.get(l0.get("H_U_Type") or "", "Other")))
     for k in out:
         out[k].sort(key=lambda r: (r["date"], r["cin"] or time(0), r["doc"]))
     return out
@@ -223,4 +224,233 @@ def build_workbook(rows_by_machine, start, end, generated_at=None):
     sm.freeze_panes = "B5"
     sm.page_setup.orientation = "landscape"
     sm.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    add_dashboard(wb, rows_by_machine, start, end, generated_at)
     return wb
+
+
+def _run_hours(x):
+    """Machine hours for one coil: Coil OUT - Coil In (next day if OUT < IN).
+    Entries over 12 h are overnight gaps (coil left on the line), not run time."""
+    if x["cin"] is None or x["cout"] is None:
+        return None
+    a = x["cin"].hour * 60 + x["cin"].minute
+    b = x["cout"].hour * 60 + x["cout"].minute
+    m = (b - a) % 1440
+    if m == 0 or m > 720:
+        return None
+    return m / 60.0
+
+
+def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
+    from collections import defaultdict
+    from openpyxl.chart import BarChart, LineChart, Reference
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.properties import PageSetupProperties
+
+    thin = Side(style="thin")
+    box = Border(left=thin, right=thin, top=thin, bottom=thin)
+    yellow = PatternFill("solid", fgColor="FFFFE599")
+    grey = PatternFill("solid", fgColor="FFF2F2F2")
+    green = PatternFill("solid", fgColor="FFB6D7A8")
+    amber = PatternFill("solid", fgColor="FFFFD966")
+    cc = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    lf = Alignment(horizontal="left", vertical="center")
+    cal = lambda sz, b=False: Font(name="Calibri", size=sz, bold=b)
+
+    ws = wb.create_sheet("DASHBOARD", 0)
+    wb.active = 0
+    short = {"MACHINE02 (MDS)": "CTL-2", "MACHINE01 (MDS)": "CTL 6-25 MM", "MACHINE15 (MDS)": "SHEARING"}
+    codes = [m[0] for m in MACHINES]
+    names = [short[c] for c in codes] + ["TOTAL"]
+    allrows = [(c, x) for c in codes for x in rows_by_machine.get(c, [])]
+
+    def put(r, c, v, fmt=None, bold=False, fill=None, sz=11, align=cc):
+        cell = ws.cell(r, c, v)
+        cell.border = box; cell.alignment = align; cell.font = cal(sz, bold)
+        if fmt: cell.number_format = fmt
+        if fill: cell.fill = fill
+        return cell
+
+    def head(r, c, labels, fill=yellow):
+        for i, t in enumerate(labels):
+            put(r, c + i, t, bold=True, fill=fill)
+
+    def section(r, title):
+        ws.cell(r, 1, title).font = Font(name="Times New Roman", size=13, bold=True)
+
+    ws.merge_cells("A1:N1")
+    ws["A1"] = f"PRODUCTION DASHBOARD - CHENNAI MACHINES - {start:%d.%m.%Y} TO {end:%d.%m.%Y}"
+    ws["A1"].font = Font(name="Times New Roman", size=18, bold=True)
+    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 30
+    ws.merge_cells("A2:N2")
+    ws["A2"] = ("Source: SAP B1 Schedule Execution" + (f" | updated {generated_at}" if generated_at else "")
+                + " | Processed qty = Plan qty | Run hours exclude overnight gaps (> 12 h)")
+    ws["A2"].font = Font(name="Calibri", size=10, italic=True)
+    ws["A2"].alignment = Alignment(horizontal="center")
+
+    # ---------- 1. KPI table per machine, for 3 periods
+    mstart = end.replace(day=1)
+    periods = [("Yesterday", end, end), ("This month", mstart, end), ("Year to date", start, end)]
+    kpis = ["Coils processed", "Coil weight (MT)", "Processed qty (MT)", "Avg processed / coil (MT)",
+            "Working days", "Coils per working day", "Processed MT per working day",
+            "Run hours", "Throughput (MT / run hour)", "Avg run time / coil (min)",
+            "Part coils (processed < 95% of coil)", "Open entries in SAP (In Process)"]
+    fmts = ["#,##0", "#,##0.000", "#,##0.000", "0.000", "0", "0.0", "#,##0.000",
+            "#,##0.0", "0.00", "0", "#,##0", "#,##0"]
+
+    def stats(rs):
+        n = len(rs); cw = sum(x["coil_wt"] or 0 for x in rs); pq = sum(x["plan_qty"] or 0 for x in rs)
+        days = len({x["date"] for x in rs})
+        hrs = [h for h in (_run_hours(x) for x in rs) if h]
+        pq_t = sum((x["plan_qty"] or 0) for x in rs if _run_hours(x))
+        part = sum(1 for x in rs if x["coil_wt"] and (x["plan_qty"] or 0) < 0.95 * x["coil_wt"])
+        op = sum(1 for x in rs if x["process"] != "Completed")
+        return [n, cw, pq, pq / n if n else None, days, n / days if days else None,
+                pq / days if days else None, sum(hrs), pq_t / sum(hrs) if hrs else None,
+                sum(hrs) * 60 / len(hrs) if hrs else None, part, op]
+
+    r = 4
+    section(r, "1. KEY FIGURES"); r += 1
+    c = 1
+    ws.merge_cells(start_row=r, start_column=1, end_row=r + 1, end_column=1)
+    put(r, 1, "KPI", bold=True, fill=yellow); put(r + 1, 1, None, fill=yellow)
+    col = 2
+    for pname, a, b in periods:
+        ws.merge_cells(start_row=r, start_column=col, end_row=r, end_column=col + 3)
+        put(r, col, f"{pname}  ({a:%d.%m}" + (f" - {b:%d.%m.%y})" if a != b else f".{a:%y})"), bold=True, fill=yellow)
+        for k in range(1, 4): put(r, col + k, None, fill=yellow)
+        head(r + 1, col, names, fill=grey)
+        sel = [[x for cc_, x in allrows if cc_ == code and a <= x["date"] <= b] for code in codes]
+        sel.append([x for s_ in sel for x in s_])
+        cols = [stats(s_) for s_ in sel]
+        for i, k in enumerate(kpis):
+            for j, st in enumerate(cols):
+                put(r + 2 + i, col + j, st[i], fmt=fmts[i], bold=(j == 3))
+        col += 4
+    for i, k in enumerate(kpis):
+        put(r + 2 + i, 1, k, bold=True, align=lf)
+    r += 2 + len(kpis) + 2
+
+    # ---------- 2. Monthly trend (processed MT) + chart
+    section(r, "2. MONTHLY PROCESSED QTY (MT)"); r += 1
+    head(r, 1, ["Month"] + names + ["Coils (total)", "Avg MT / coil"])
+    months = []
+    y, m = start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        months.append((y, m)); y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    t0 = r
+    for (y, m) in months:
+        r += 1
+        put(r, 1, datetime(y, m, 1), fmt="mmm-yy", bold=True)
+        tot = 0; n = 0
+        for j, code in enumerate(codes):
+            v = sum(x["plan_qty"] or 0 for cc_, x in allrows if cc_ == code and (x["date"].year, x["date"].month) == (y, m))
+            put(r, 2 + j, v, fmt="#,##0.000"); tot += v
+        n = sum(1 for _, x in allrows if (x["date"].year, x["date"].month) == (y, m))
+        put(r, 5, tot, fmt="#,##0.000", bold=True); put(r, 6, n, fmt="#,##0")
+        put(r, 7, tot / n if n else None, fmt="0.000")
+    ch = BarChart(); ch.type = "col"; ch.grouping = "stacked"; ch.overlap = 100
+    ch.title = "Processed qty by month (MT)"; ch.y_axis.title = "MT"
+    ch.add_data(Reference(ws, min_col=2, max_col=4, min_row=t0, max_row=r), titles_from_data=True)
+    ch.set_categories(Reference(ws, min_col=1, min_row=t0 + 1, max_row=r))
+    ch.y_axis.numFmt = "#,##0"; ch.height = 7.5; ch.width = 17
+    ch.x_axis.delete = False; ch.y_axis.delete = False
+    ws.add_chart(ch, f"I{t0}")
+    r = max(r, t0 + 15) + 2
+
+    # ---------- 3. Last 14 days
+    section(r, "3. LAST 14 DAYS - PROCESSED QTY (MT)"); r += 1
+    head(r, 1, ["Date"] + names + ["Coils (total)"])
+    t0 = r
+    for k in range(13, -1, -1):
+        dd = end - timedelta(days=k)
+        r += 1
+        put(r, 1, datetime.combine(dd, time()), fmt="dd.mm.yy ddd", bold=True)
+        tot = 0
+        for j, code in enumerate(codes):
+            v = sum(x["plan_qty"] or 0 for cc_, x in allrows if cc_ == code and x["date"] == dd)
+            put(r, 2 + j, v, fmt="#,##0.000"); tot += v
+        put(r, 5, tot, fmt="#,##0.000", bold=True)
+        put(r, 6, sum(1 for _, x in allrows if x["date"] == dd), fmt="#,##0")
+    ch = LineChart(); ch.title = "Daily processed qty - last 14 days (MT)"
+    ch.add_data(Reference(ws, min_col=2, max_col=4, min_row=t0, max_row=r), titles_from_data=True)
+    ch.set_categories(Reference(ws, min_col=1, min_row=t0 + 1, max_row=r))
+    ch.y_axis.numFmt = "#,##0"; ch.height = 7.5; ch.width = 17
+    ch.x_axis.number_format = "dd.mm"; ch.x_axis.delete = False; ch.y_axis.delete = False
+    for sr in ch.series: sr.smooth = False
+    ws.add_chart(ch, f"I{t0}")
+    r = max(r, t0 + 15) + 2
+
+    # ---------- 4/5/6 breakdown tables (year to date)
+    def gradekey(x):
+        g = (x["grade"] or "").upper()
+        mm = re.search(r"E\s*(250|300|350|410|450|550)", g)
+        if mm: return f"E{mm.group(1)} (IS 2062, all qualities)"
+        return re.sub(r"\s+", " ", g).strip() or None
+
+    def breakdown(title, keyf, top=None, order=None, skip_blank=False):
+        nonlocal r
+        section(r, title); r += 1
+        head(r, 1, ["Item"] + names + ["Coils", "Share %"])
+        agg = defaultdict(lambda: [0.0] * len(codes)); cnt = defaultdict(int)
+        for code, x in allrows:
+            k = keyf(x)
+            if not k:
+                if skip_blank: continue
+                k = "(blank)"
+            agg[k][codes.index(code)] += x["plan_qty"] or 0; cnt[k] += 1
+        keys = order or sorted(agg, key=lambda k: -sum(agg[k]))
+        keys = [k for k in keys if k in agg]
+        if top: keys = keys[:top]
+        grand = sum(x["plan_qty"] or 0 for _, x in allrows) or 1
+        for k in keys:
+            r += 1
+            put(r, 1, k, bold=True, align=lf)
+            for j in range(len(codes)): put(r, 2 + j, agg[k][j], fmt="#,##0.000")
+            put(r, 5, sum(agg[k]), fmt="#,##0.000", bold=True)
+            put(r, 6, cnt[k], fmt="#,##0")
+            put(r, 7, sum(agg[k]) / grand, fmt="0.0%")
+        r += 2
+
+    def band(x):
+        t = x["thick"]
+        try: t = float(t)
+        except (TypeError, ValueError): return "Other / chequered"
+        for lim, lab in ((2, "Up to 2 mm"), (4, "2.1 - 4 mm"), (6, "4.1 - 6 mm"), (10, "6.1 - 10 mm"), (16, "10.1 - 16 mm")):
+            if t <= lim: return lab
+        return "Above 16 mm"
+
+    breakdown("4. THICKNESS MIX - YEAR TO DATE (MT)", band,
+              order=["Up to 2 mm", "2.1 - 4 mm", "4.1 - 6 mm", "6.1 - 10 mm", "10.1 - 16 mm", "Above 16 mm", "Other / chequered"])
+    breakdown("5. OWN STOCK / JOB WORK / AGAINST ORDER - YEAR TO DATE (MT)", lambda x: x["kind"])
+    breakdown("6. TOP 10 GRADES - YEAR TO DATE (MT)", gradekey, top=10)
+    breakdown("7. TOP 10 CUSTOMERS - YEAR TO DATE (MT, where the customer is recorded in SAP)",
+              lambda x: x["customer"], top=10, skip_blank=True)
+    breakdown("8. SALES POC - YEAR TO DATE (MT, where recorded in SAP)", lambda x: x["poc"], top=10, skip_blank=True)
+
+    # ---------- 9. Open entries list
+    section(r, "9. OPEN ENTRIES IN SAP (PROCESS = In Process) - to be closed / cancelled by production"); r += 1
+    head(r, 1, ["Machine", "Date", "Batch No", "Coil wt", "Plan qty", "SAP Doc", "Completed entry for same coil?"])
+    for code, x in allrows:
+        if x["process"] == "Completed": continue
+        bkey = x["batch"].split(" / ")[0]
+        twin = any(o["batch"].split(" / ")[0] == bkey and o["process"] == "Completed" for _, o in allrows)
+        r += 1
+        put(r, 1, short[code]); put(r, 2, datetime.combine(x["date"], time()), fmt="dd.mm.yy")
+        put(r, 3, x["batch"], align=lf); put(r, 4, x["coil_wt"], fmt="0.000"); put(r, 5, x["plan_qty"], fmt="0.000")
+        put(r, 6, int(_f(x["docnum"]) or x["doc"]))
+        put(r, 7, "Yes - likely duplicate" if twin else "No - coil still open", fill=amber if twin else green)
+    ws.cell(r + 1, 1, "SAP Doc = Schedule Execution document number. Duplicates double-count weight until cancelled in SAP.").font = cal(9)
+
+    ws.column_dimensions["A"].width = 38
+    for i in range(2, 15):
+        ws.column_dimensions[get_column_letter(i)].width = 13
+    ws.column_dimensions["C"].width = 26
+    ws.column_dimensions["G"].width = 24
+    ws.freeze_panes = "A3"
+    ws.sheet_view.showGridLines = False
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1; ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)

@@ -9,7 +9,11 @@ on:
     - cron: '30 4 * * *'
     - cron: '0 5 * * *'
     - cron: '45 5 * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild now even if already updated today (1 = yes)'
+        default: '0'
 
 jobs:
   build-report:
@@ -18,7 +22,7 @@ jobs:
       - name: Build and upload the report
         run: |
           curl -fsS --max-time 90 \
-            "https://qms.bharatsteels.in/dpr/run?token=BSC%40123" \
+            "https://qms.bharatsteels.in/dpr/run?token=BSC%40123&force=${{ inputs.force || '0' }}" \
             -o response.txt -w "HTTP %{http_code}\n" || true
           echo "---- response ----"
           cat response.txt || true
