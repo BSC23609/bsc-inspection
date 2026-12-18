@@ -28,7 +28,7 @@ START = date(2026, 1, 1)
 FILE_NAME = "Daily_Production_Report_2026.xlsx"
 OD_PATH = f"{ONEDRIVE_BASE}/Production/{FILE_NAME}"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-DPR_BUILD = "2026-12-18-v5"
+DPR_BUILD = "2026-12-18-v6"
 
 
 async def ensure_table():

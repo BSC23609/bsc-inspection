@@ -87,9 +87,34 @@ def build_rows(lines, so=None, cust=None, slp=None, start=date(2026, 1, 1), end=
     return out
 
 
+def clean_open_entries(rows_by_machine):
+    """Report-side clean-up of SAP Schedule Execution entries left open:
+    - an open entry for a coil that already has a completed entry is a duplicate -> removed
+    - every other open entry is shown as Completed (closed in the report).
+    Returns (cleaned rows, list of (machine, row, action)) for the audit list on the dashboard."""
+    done = set()
+    for rows in rows_by_machine.values():
+        for x in rows:
+            if x["process"] == "Completed":
+                done.add(x["batch"].split(" / ")[0].strip().lower())
+    log, out = [], {}
+    for code, rows in rows_by_machine.items():
+        keep = []
+        for x in rows:
+            if x["process"] != "Completed":
+                if x["batch"].split(" / ")[0].strip().lower() in done:
+                    log.append((code, x, "Duplicate - removed from report")); continue
+                x = dict(x, process="Completed")
+                log.append((code, x, "Open in SAP - shown as Completed"))
+            keep.append(x)
+        out[code] = keep
+    return out, log
+
+
 # ---------------------------------------------------------------- Excel writer
 def build_workbook(rows_by_machine, start, end, generated_at=None):
     """Workbook in the BSCQMS-PRD-PMP-004 layout: SUMMARY + one sheet per machine."""
+    rows_by_machine, open_log = clean_open_entries(rows_by_machine)
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -224,7 +249,7 @@ def build_workbook(rows_by_machine, start, end, generated_at=None):
     sm.freeze_panes = "B5"
     sm.page_setup.orientation = "landscape"
     sm.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
-    add_dashboard(wb, rows_by_machine, start, end, generated_at)
+    add_dashboard(wb, rows_by_machine, start, end, generated_at, open_log)
     return wb
 
 
@@ -306,7 +331,7 @@ def _run_hours(x):
     return m / 60.0
 
 
-def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
+def add_dashboard(wb, rows_by_machine, start, end, generated_at=None, open_log=()):
     from collections import defaultdict
     from openpyxl.chart import BarChart, LineChart, Reference
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -571,19 +596,17 @@ def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
               lambda x: x["customer"], top=10, skip_blank=True)
     breakdown("8. SALES POC - YEAR TO DATE (MT, where recorded in SAP)", lambda x: x["poc"], top=10, skip_blank=True)
 
-    # ---------- 9. Open entries list
-    section(r, "9. OPEN ENTRIES IN SAP (PROCESS = In Process) - to be closed / cancelled by production"); r += 1
-    head(r, 1, ["Machine", "Date", "Batch No", "Coil wt", "Plan qty", "SAP Doc", "Completed entry for same coil?"])
-    for code, x in allrows:
-        if x["process"] == "Completed": continue
-        bkey = x["batch"].split(" / ")[0]
-        twin = any(o["batch"].split(" / ")[0] == bkey and o["process"] == "Completed" for _, o in allrows)
+    # ---------- 9. Open SAP entries handled in this report
+    section(r, "9. OPEN SAP ENTRIES - duplicates removed, others shown as Completed (still to be cancelled / closed in SAP)"); r += 1
+    head(r, 1, ["Machine", "Date", "Batch No", "Coil wt", "Plan qty", "SAP Doc", "Action in report"])
+    for code, x, action in sorted(open_log, key=lambda t: (codes.index(t[0]), t[1]["date"])):
         r += 1
         put(r, 1, short[code]); put(r, 2, datetime.combine(x["date"], time()), fmt="dd.mm.yy")
         put(r, 3, x["batch"], align=lf); put(r, 4, x["coil_wt"], fmt="0.000"); put(r, 5, x["plan_qty"], fmt="0.000")
         put(r, 6, int(_f(x["docnum"]) or x["doc"]))
-        put(r, 7, "Yes - likely duplicate" if twin else "No - coil still open", fill=amber if twin else green)
-    ws.cell(r + 1, 1, "SAP Doc = Schedule Execution document number. Duplicates double-count weight until cancelled in SAP.").font = cal(9)
+        put(r, 7, action, fill=amber if action.startswith("Duplicate") else green)
+    ws.cell(r + 1, 1, "SAP Doc = Schedule Execution document number. Production team to cancel the duplicates "
+                      "and close the open entries in SAP so SAP matches this report.").font = cal(9)
 
     ws.column_dimensions["A"].width = 38
     for i in range(2, 15):
