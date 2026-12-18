@@ -211,7 +211,7 @@ def build_workbook(rows_by_machine, start, end, generated_at=None):
     notes = [
         f"Source: SAP B1 Schedule Execution (@SMS_OSHE / @SMS_SHE1), production date {d1} to {d2}; stock regrouping entries excluded.",
         "Coil In / Coil OUT = machine start / end time entered in SAP. Run time includes overnight gaps where a coil was started one day and finished the next.",
-        "Sales POC comes from the linked sales order or the customer's sales employee in SAP; blank where neither is recorded. Utilisation % is not recorded in SAP.",
+        "Sales POC comes from the linked sales order or the customer's sales employee in SAP; blank where neither is recorded. Machine utilisation by month is on the DASHBOARD sheet.",
         "Shearing entries in SAP start from May 2026.",
     ]
     if generated_at:
@@ -226,6 +226,50 @@ def build_workbook(rows_by_machine, start, end, generated_at=None):
     sm.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
     add_dashboard(wb, rows_by_machine, start, end, generated_at)
     return wb
+
+
+# Company holidays 2026 (besides Sundays) - used for working days in machine utilisation
+HOLIDAYS = {
+    date(2026, 1, 15): "Pongal", date(2026, 1, 16): "Tiruvallur Day", date(2026, 1, 26): "Republic Day",
+    date(2026, 4, 14): "Tamil New Year's Day", date(2026, 4, 23): "Election Day", date(2026, 5, 1): "May Day",
+    date(2026, 8, 15): "Independence Day", date(2026, 9, 14): "Vinayagar Chathurthi",
+    date(2026, 10, 2): "Gandhi Jayanthi", date(2026, 10, 19): "Ayutha Pooja",
+    date(2026, 11, 8): "Deepavali", date(2026, 11, 9): "Diwali",
+}
+SHIFT_HOURS = 9
+
+
+def working_days(a, b):
+    """Days from a to b (inclusive) that are not Sundays or company holidays."""
+    n, d = 0, a
+    while d <= b:
+        if d.weekday() != 6 and d not in HOLIDAYS:
+            n += 1
+        d += timedelta(days=1)
+    return n
+
+
+def machine_run_hours(rows, a, b):
+    """Running hours of one machine between dates a and b: each coil's Coil In -> Coil OUT
+    (crossing midnight allowed, max 12 h), overlapping coil times on the same day merged so
+    duplicate SAP entries are not counted twice."""
+    per_day = {}
+    for x in rows:
+        if not (a <= x["date"] <= b) or x["cin"] is None or x["cout"] is None:
+            continue
+        s0 = x["cin"].hour * 60 + x["cin"].minute
+        m = (x["cout"].hour * 60 + x["cout"].minute - s0) % 1440
+        if m == 0 or m > 720:
+            continue
+        per_day.setdefault(x["date"], []).append((s0, s0 + m))
+    total = 0
+    for iv in per_day.values():
+        iv.sort(); cs, ce = iv[0]
+        for s1, e1 in iv[1:]:
+            if s1 <= ce: ce = max(ce, e1)
+            else: total += ce - cs; cs, ce = s1, e1
+        total += ce - cs
+    return total / 60.0
 
 
 def _run_hours(x):
@@ -296,9 +340,10 @@ def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
     kpis = ["Coils processed", "Coil weight (MT)", "Processed qty (MT)", "Avg processed / coil (MT)",
             "Working days", "Coils per working day", "Processed MT per working day",
             "Run hours", "Throughput (MT / run hour)", "Avg run time / coil (min)",
-            "Part coils (processed < 95% of coil)", "Open entries in SAP (In Process)"]
+            "Part coils (processed < 95% of coil)", "Open entries in SAP (In Process)",
+            "Machine utilisation % (run hrs / (working days x 9 h))"]
     fmts = ["#,##0", "#,##0.000", "#,##0.000", "0.000", "0", "0.0", "#,##0.000",
-            "#,##0.0", "0.00", "0", "#,##0", "#,##0"]
+            "#,##0.0", "0.00", "0", "#,##0", "#,##0", "0.0%"]
 
     def stats(rs):
         n = len(rs); cw = sum(x["coil_wt"] or 0 for x in rs); pq = sum(x["plan_qty"] or 0 for x in rs)
@@ -325,6 +370,12 @@ def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
         sel = [[x for cc_, x in allrows if cc_ == code and a <= x["date"] <= b] for code in codes]
         sel.append([x for s_ in sel for x in s_])
         cols = [stats(s_) for s_ in sel]
+        avail = working_days(a, b) * SHIFT_HOURS
+        uts = [machine_run_hours(rows_by_machine.get(code, []), a, b) / avail if avail else None for code in codes]
+        vals = [u for u in uts if u is not None]
+        uts.append(sum(vals) / len(vals) if vals else None)
+        for j, u in enumerate(uts):
+            cols[j].append(u)
         for i, k in enumerate(kpis):
             for j, st in enumerate(cols):
                 put(r + 2 + i, col + j, st[i], fmt=fmts[i], bold=(j == 3))
@@ -358,6 +409,46 @@ def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
     ch.y_axis.numFmt = "#,##0"; ch.height = 7.5; ch.width = 17
     ch.x_axis.delete = False; ch.y_axis.delete = False
     ws.add_chart(ch, f"I{t0}")
+    r = max(r, t0 + 15) + 2
+
+    # ---------- 2b. Machine utilisation by month
+    section(r, "2b. MACHINE UTILISATION - running hours / (working days x 9 h)"); r += 1
+    head(r, 1, ["Month", "Working days", "Available hrs"] + [f"{n} run hrs" for n in names[:3]]
+         + [f"{n} util %" for n in names[:3]] + ["Average util %"])
+    t0 = r
+    for (y, m) in months:
+        a = date(y, m, 1)
+        b = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
+        b = min(b, end)
+        wd = working_days(a, b); avail = wd * SHIFT_HOURS
+        r += 1
+        put(r, 1, datetime(y, m, 1), fmt="mmm-yy", bold=True)
+        put(r, 2, wd, fmt="0"); put(r, 3, avail, fmt="#,##0")
+        hrs = [machine_run_hours(rows_by_machine.get(code, []), a, b) for code in codes]
+        for j, h in enumerate(hrs):
+            put(r, 4 + j, h, fmt="#,##0.0")
+            put(r, 7 + j, h / avail if avail else None, fmt="0.0%", bold=True)
+        put(r, 10, (sum(hrs) / (3 * avail)) if avail else None, fmt="0.0%", bold=True, fill=grey)
+    r += 1
+    put(r, 1, "TOTAL / YTD", bold=True, fill=grey)
+    wd = working_days(start, end); avail = wd * SHIFT_HOURS
+    put(r, 2, wd, fmt="0", bold=True, fill=grey); put(r, 3, avail, fmt="#,##0", bold=True, fill=grey)
+    hrs = [machine_run_hours(rows_by_machine.get(code, []), start, end) for code in codes]
+    for j, h in enumerate(hrs):
+        put(r, 4 + j, h, fmt="#,##0.0", bold=True, fill=grey)
+        put(r, 7 + j, h / avail if avail else None, fmt="0.0%", bold=True, fill=grey)
+    put(r, 10, sum(hrs) / (3 * avail) if avail else None, fmt="0.0%", bold=True, fill=grey)
+    ch = BarChart(); ch.type = "col"; ch.title = "Machine utilisation % by month"
+    ch.add_data(Reference(ws, min_col=7, max_col=9, min_row=t0, max_row=r - 1), titles_from_data=True)
+    ch.set_categories(Reference(ws, min_col=1, min_row=t0 + 1, max_row=r - 1))
+    ch.y_axis.numFmt = "0%"; ch.height = 7.5; ch.width = 17
+    ch.x_axis.delete = False; ch.y_axis.delete = False
+    ws.add_chart(ch, f"L{t0}")
+    r += 1
+    hol = ", ".join(f"{d:%d.%m} {n}" for d, n in sorted(HOLIDAYS.items()))
+    ws.cell(r, 1, f"Working days = all days except Sundays and holidays ({hol}). "
+                  "Run hours = Coil In to Coil OUT per coil, overlapping entries merged, gaps over 12 h left out. "
+                  "Shearing entries in SAP start from May 2026, so its Jan-Apr utilisation is 0.").font = cal(9)
     r = max(r, t0 + 15) + 2
 
     # ---------- 3. Last 14 days
