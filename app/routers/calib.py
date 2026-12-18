@@ -117,6 +117,9 @@ _LIFT_REPORTS_2026 = [
     ("4228", "K2-4228", "DT/BS/PL/EOT/2026/10"),
     ("4230", "K2-4230", "DT/BS/PL/EOT/2026/12"),
     ("4503", "SGC-4503", "DT/BS/PL/SGC/2026/13"),
+    ("4233 / EOT-004", "EOT-004", "DT/BS/PL/EOT/2026/04"),
+    ("S433B46748 / MC-001", "MC-001", "DT/BS/PL/MC/2026/07"),
+    ("4229", "K2-4229", "DT/BS/PL/EOT/2026/11"),
 ]
 _SEED_DOCS = [
     ("Calibration", "Master List of IMTE (BSQMS-QUA-PMP-003, Rev 01)",
@@ -292,7 +295,7 @@ async def ensure_tables():
     # 18-Dec-2026: competent-person examination reports (Form - Rule 55A, TN Factories
     # Rules 1950, dated 07.10.2026) for the lifting machines, one PDF per machine,
     # attached by the machine's code so "View" on its row opens its own report.
-    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='lift_reports_2026'"):
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='lift_reports_2026_v2'"):
         ldir = SEED_DIR / "lifting"
         for code, tag, tcno in _LIFT_REPORTS_2026:
             fn = f"Lifting_Inspection_{tag}.pdf"
@@ -308,7 +311,7 @@ async def ensure_tables():
                 "INSERT INTO calib_docs (category, item_id, title, file_name, mime, data, uploaded_by)"
                 " VALUES ('Lifting',$1,$2,$3,'application/pdf',$4,'import')",
                 iid, f"Examination report {tag} ({tcno})", fn, p.read_bytes())
-        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('lift_reports_2026','done')"
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('lift_reports_2026_v2','done')"
                          " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
