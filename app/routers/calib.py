@@ -107,6 +107,17 @@ _CERTS_2026 = [
     ("MI-009", "HT/CC/261010-18/003"), ("MI-010", "HT/CC/261010-18/006"),
     ("MI-011", "HT/CC/261010-18/004"), ("MI-012", "HT/CC/261010-18/002"),
 ]
+# Lifting machine examination reports 07.10.2026 (register code, file tag, T.C. No.)
+_LIFT_REPORTS_2026 = [
+    ("EOT-001", "EOT-001", "DT/BS/PL/EOT/2026/01"),
+    ("EOT-002", "EOT-002", "DT/BS/PL/EOT/2026/02"),
+    ("EOT-006", "EOT-006", "DT/BS/PL/EOT/2026/06"),
+    ("S433B46746 / MC-002", "MC-002", "DT/BS/PL/MC/2026/08"),
+    ("4235", "TT-4235", "DT/BS/PL/TT/2026/09"),
+    ("4228", "K2-4228", "DT/BS/PL/EOT/2026/10"),
+    ("4230", "K2-4230", "DT/BS/PL/EOT/2026/12"),
+    ("4503", "SGC-4503", "DT/BS/PL/SGC/2026/13"),
+]
 _SEED_DOCS = [
     ("Calibration", "Master List of IMTE (BSQMS-QUA-PMP-003, Rev 01)",
      "Master_List_of_IMTE_BSQMS-QUA-PMP-003.xlsx",
@@ -277,6 +288,27 @@ async def ensure_tables():
                     " VALUES ('Calibration',$1,$2,$3,'application/pdf',$4,'import')",
                     iid, "Calibration certificate MI-006 (HT/CC/260911-04/005)", fn, p.read_bytes())
         await db.execute("INSERT INTO calib_settings (key, value) VALUES ('mi006_vernier','done')"
+                         " ON CONFLICT (key) DO NOTHING")
+    # 18-Dec-2026: competent-person examination reports (Form - Rule 55A, TN Factories
+    # Rules 1950, dated 07.10.2026) for the lifting machines, one PDF per machine,
+    # attached by the machine's code so "View" on its row opens its own report.
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='lift_reports_2026'"):
+        ldir = SEED_DIR / "lifting"
+        for code, tag, tcno in _LIFT_REPORTS_2026:
+            fn = f"Lifting_Inspection_{tag}.pdf"
+            p = ldir / fn
+            iid = await db.fetchval("SELECT id FROM calib_items WHERE category='Lifting' AND active"
+                                    " AND code=$1 ORDER BY id LIMIT 1", code)
+            if not (p.exists() and iid):
+                print("[calib] lifting report not attached:", code)
+                continue
+            if await db.fetchval("SELECT 1 FROM calib_docs WHERE item_id=$1 AND file_name=$2", iid, fn):
+                continue
+            await db.execute(
+                "INSERT INTO calib_docs (category, item_id, title, file_name, mime, data, uploaded_by)"
+                " VALUES ('Lifting',$1,$2,$3,'application/pdf',$4,'import')",
+                iid, f"Examination report {tag} ({tcno})", fn, p.read_bytes())
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('lift_reports_2026','done')"
                          " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
