@@ -72,7 +72,7 @@ _SEED_CAL = [
     (4, "MEASURING TAPE-15 MTR", "MI-004", "0-15 MTR", "0-3MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-09-11", "2027-09-10"),
     (5, "VERNIER CALIPER", "MI-005", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.02 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-22", "2027-10-21"),
     (6, "VERNIER CALIPER", "M1-006", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.02 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-03", "2027-10-02"),
-    (7, "MEASURING TAPE-3 MTR", "MI-006", "0-3 MTR", "0-3MM", "LENGTH", "1 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-03", "2027-10-02"),
+    (7, "VERNIER CALIPER", "MI-006", "0-300 MM", "PLUS OR - 0.5 MM", "LENGTH", "0.01 MM", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-03", "2027-10-02"),
     (8, "PRESSURE GAUGE", "MI-007", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
     (9, "PRESSURE GAUGE", "MI-008", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
     (10, "PRESSURE GAUGE", "MI-009", "0 TO 280 KG/CM2", "", "LENGTH", "5KG/CM2", "CHENNAI", "NIL", "EXT.", "1 YEAR", "2026-10-12", "2027-10-11"),
@@ -257,6 +257,26 @@ async def ensure_tables():
                 " VALUES ('Calibration',$1,$2,$3,'application/pdf',$4,'import')",
                 iid, f"Calibration certificate {code} ({certno})", fn, p.read_bytes())
         await db.execute("INSERT INTO calib_settings (key, value) VALUES ('certs_2026_12_18','done')"
+                         " ON CONFLICT (key) DO NOTHING")
+    # 18-Dec-2026: MI-006 is a vernier caliper (certificate HT/CC/260911-04/005, Insize
+    # 0-300 mm, least count 0.01 mm) - not a 3 m tape. Fix the row and attach that certificate.
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='mi006_vernier'"):
+        iid = await db.fetchval("SELECT id FROM calib_items WHERE category='Calibration' AND active"
+                                " AND code='MI-006' ORDER BY id LIMIT 1")
+        if iid:
+            await db.execute(
+                "UPDATE calib_items SET description='VERNIER CALIPER', make='INSIZE', range_='0-300 MM',"
+                " tolerance='PLUS OR - 0.5 MM', least_count='0.01 MM', updated_at=now(),"
+                " updated_by='fix: MI-006 vernier caliper' WHERE id=$1", iid)
+            p = SEED_DIR / "certs" / "Calibration_Certificate_M1-006.pdf"
+            fn = "Calibration_Certificate_MI-006.pdf"
+            if p.exists() and not await db.fetchval(
+                    "SELECT 1 FROM calib_docs WHERE item_id=$1 AND file_name=$2", iid, fn):
+                await db.execute(
+                    "INSERT INTO calib_docs (category, item_id, title, file_name, mime, data, uploaded_by)"
+                    " VALUES ('Calibration',$1,$2,$3,'application/pdf',$4,'import')",
+                    iid, "Calibration certificate MI-006 (HT/CC/260911-04/005)", fn, p.read_bytes())
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('mi006_vernier','done')"
                          " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
