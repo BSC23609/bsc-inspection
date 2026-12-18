@@ -8906,9 +8906,13 @@ async def report_gallery(period: str = Query(default="week"),
         return _json({"ok": False, "error": f"OneDrive list failed: {str(e)[:120]}",
                       "period": period, "groups": []})
 
+    # Weekly report shows Daily PM only; Monthly report shows Quarterly PM only.
+    subs = (("Daily Preventive Maintenance",) if period == "week"
+            else ("Quarterly Preventive Maintenance",))
+
     async def _scan(m):
         rows, mname = [], (m.get("name") or "")
-        for sub in _GAL_SUBS:
+        for sub in subs:
             try:
                 items = await graph.list_children(tok, f"{base}/{mname}/{sub}")
             except Exception:  # noqa: BLE001

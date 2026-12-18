@@ -64,34 +64,6 @@ table.ia tr:nth-child(even) td{background:#f7f9fc}
 .wi-open{font-size:12px;color:#1f6fb0;text-decoration:none;font-weight:600}
 .wi-img{max-width:100%;border:1px solid var(--line);border-radius:10px;display:block}
 </style>
-<div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('shield',17) }}</span>Weekly Incomplete Inspections</div>
-<div class="panel-body">
-  <div class="wi-top">
-    <span class="ia-sub" style="margin:0">SAP receipts, production &amp; dispatches with no matching inspection.</span>
-    <span id="wi_range" style="font-size:12px;color:var(--muted)"></span>
-    <span id="wi_badge" class="wi-badge" style="display:none"></span>
-    <div style="flex:1"></div>
-    <label style="font-size:12px;color:var(--muted)">Window
-      <select id="wi_days" onchange="loadInspWeekly()" style="margin-left:4px;padding:6px 8px;border:1px solid var(--line-2);border-radius:8px">
-        <option value="7">Last 7 days</option><option value="14">Last 14 days</option><option value="30">Last 30 days</option>
-      </select></label>
-  </div>
-  <div class="wi-cards" id="wi_cards"><div class="ia-sub">Loading…</div></div>
-  <div class="ia-wrap"><table class="ia">
-    <thead><tr><th>Date</th><th>Stage</th><th>Coil / SO</th><th>Supplier / Customer</th></tr></thead>
-    <tbody id="wi_rows"><tr><td colspan="4" style="padding:16px;color:var(--muted)">Loading…</td></tr></tbody>
-  </table></div>
-  <div class="wi-report">
-    <div class="wi-rtabs">
-      <span class="ia-sub" style="margin:0 6px 0 0">Image report</span>
-      <button class="wi-rtab on" id="wir_img" onclick="document.getElementById('wi_pane').style.display=''">Coverage report</button>
-      <div style="flex:1"></div>
-      <a id="wi_dl" class="wi-open" target="_blank" rel="noopener">Open / download full image ↗</a>
-    </div>
-    <div id="wi_pane"><img id="wi_img" class="wi-img" alt="Weekly incomplete inspections report"></div>
-  </div>
-</div></div>
-
 <div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('gauge',17) }}</span>Per-stage summary</div>
 <div class="panel-body"><div class="ia-cv"><canvas id="ch_kpi"></canvas></div><div class="ia-wrap"><table class="ia">
   <thead><tr><th>Stage</th><th class="num">Records</th><th class="num">Sheets / Coils</th><th class="num">Rejection / Damage %</th><th class="num">OOT %</th><th class="num">Rework %</th><th class="num">First-pass %</th></tr></thead>
@@ -238,44 +210,11 @@ async function batchGo(){
   }).join(''):'<tr><td colspan="7" style="padding:16px;color:var(--muted)">No records for "'+esc(q)+'".</td></tr>';
   document.getElementById('batch_note').textContent=d.note||'';
 }
-/* ---------- Weekly Incomplete Inspections (coverage gaps) + image report ---------- */
-async function loadInspWeekly(){
-  var days=(document.getElementById('wi_days')||{}).value||7;
-  var cards=document.getElementById('wi_cards'),rows=document.getElementById('wi_rows');
-  var d;
-  try{var r=await fetch('/insp/coverage/weekly?days='+days,{cache:'no-store'});
-    if(r.status===401){location.href='/login';return;}
-    if(r.status===403){cards.innerHTML='<div class="ia-sub" style="color:#c23438">Admins only.</div>';return;}
-    if(r.status===503){cards.innerHTML='<div class="ia-sub" style="color:#9a6a00">SAP feed not configured.</div>';rows.innerHTML='';return;}
-    d=await r.json();}
-  catch(e){cards.innerHTML='<div class="ia-sub" style="color:#c23438">Could not load.</div>';return;}
-  document.getElementById('wi_range').textContent=d.range||'';
-  var bd=document.getElementById('wi_badge');
-  if((d.total_incomplete||0)===0){bd.className='wi-badge ok';bd.textContent='All inspected ✔';}
-  else{bd.className='wi-badge';bd.textContent=d.total_incomplete+' not inspected';}
-  bd.style.display='';
-  cards.innerHTML=(d.streams||[]).map(function(s){
-    var pct=s.coverage_pct==null?100:s.coverage_pct;
-    var col=pct>=99.9?'#15a06e':(pct>=80?'#e0a000':'#e5484d');
-    var ncol=s.incomplete>0?'#c23438':'#0a7d55';
-    return '<div class="wi-c"><div class="t">'+esc(s.label)+'</div>'
-      +'<div class="n" style="color:'+ncol+'">'+s.incomplete+' <small>not inspected</small></div>'
-      +'<div class="cov"><span style="width:'+pct+'%;background:'+col+'"></span></div>'
-      +'<div class="meta">'+s.inspected+' / '+s.total+' inspected · '+pct+'%</div></div>';
-  }).join('');
-  var items=d.items||[];
-  if(!items.length){rows.innerHTML='<tr><td colspan="4" style="padding:16px;color:#0a7d55">✔ Every receipt, production and dispatch in this window was inspected.</td></tr>';}
-  else{rows.innerHTML=items.map(function(it){return '<tr><td>'+esc(it.date)+'</td><td><span class="stg '+stgClass(it.stream.indexOf('CTL')>=0?'CTL':(it.stream.indexOf('Shear')>=0?'Shearing':(it.stream.indexOf('PDI')>=0?'PDI':'Inward')))+'">'+esc(it.stream)+'</span></td><td>'+esc(it.ref||'')+'</td><td>'+esc(it.detail||'')+'</td></tr>';}).join('');}
-  var t=Date.now();
-  document.getElementById('wi_img').src='/insp/coverage/weekly.png?days='+days+'&t='+t;
-  document.getElementById('wi_dl').href='/insp/coverage/weekly.png?days='+days+'&t='+t;
-}
 (function init(){
   var to=new Date();var frm=new Date();frm.setDate(frm.getDate()-180);
   document.getElementById('f_to').value=ymd(to);
   document.getElementById('f_from').value=ymd(frm);
   load();
-  loadInspWeekly();
 })();
 </script>
 {% endblock %}
