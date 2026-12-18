@@ -7314,6 +7314,12 @@ async def run_reminders(token: str = Query(default=""), dry: int = Query(default
             res["calibration"] = await _calib.send_reminder()
         except Exception as e:
             print("[calib-weekly]", e)
+        # Daily Production Report (once a day from 09:30 IST) - backup to dpr-daily.yml.
+        try:
+            from . import dpr as _dpr
+            res["production_report"] = await _dpr.run()
+        except Exception as e:
+            print("[dpr-daily]", e)
     return _json(res)
 
 

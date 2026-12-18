@@ -1,0 +1,24 @@
+name: Daily Production Report
+
+# Rebuilds BSC Inspections/Production/Daily_Production_Report_2026.xlsx on OneDrive
+# from the SAP feed (pushed by the SAP server at 09:15 IST). First try 09:30 IST
+# (04:00 UTC); the later runs are retries - the app updates the file only once a day.
+on:
+  schedule:
+    - cron: '0 4 * * *'
+    - cron: '30 4 * * *'
+    - cron: '0 5 * * *'
+    - cron: '45 5 * * *'
+  workflow_dispatch: {}
+
+jobs:
+  build-report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Build and upload the report
+        run: |
+          curl -fsS --max-time 90 \
+            "https://qms.bharatsteels.in/dpr/run?token=BSC%40123" \
+            -o response.txt -w "HTTP %{http_code}\n" || true
+          echo "---- response ----"
+          cat response.txt || true
