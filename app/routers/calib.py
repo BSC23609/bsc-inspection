@@ -96,7 +96,7 @@ _SEED_LIFT = [
     (11, "15.0 T - EOT Crane", "K2 Crane", "4229", "E' Shed", "2026-10-07", "2027-10-06"),
     (12, "15.0 T - EOT Crane", "K2 Crane", "4230", "F' Shed", "2026-10-07", "2027-10-06"),
     (13, "3.2 T - Semi Gantry Crane", "Amsak Cranes", "4503", "B' Shed", "2026-10-07", "2027-10-06"),
-    (14, "35.0 T - Transfer Trolley", "Nil", "TT-02", "Near Office", None, None),
+    (14, "35.0 T - Transfer Trolley", "Nil", "TT-02", "Near Office", "2026-10-07", "2027-10-06"),
 ]
 # Certificates received from Hi Tech Calibration (code, certificate no.)
 _CERTS_2026 = [
@@ -121,6 +121,8 @@ _LIFT_REPORTS_2026 = [
     ("S433B46748 / MC-001", "MC-001", "DT/BS/PL/MC/2026/07"),
     ("4229", "K2-4229", "DT/BS/PL/EOT/2026/11"),
     ("EOT-003", "EOT-003", "DT/BS/PL/EOT/2026/03"),
+    ("100501 / EOT-005", "EOT-005", "DT/BS/PL/EOT/2026/05"),
+    ("TT-02", "TT-02", "DT/BS/PL/TT/2026/14"),
 ]
 _SEED_DOCS = [
     ("Calibration", "Master List of IMTE (BSQMS-QUA-PMP-003, Rev 01)",
@@ -296,7 +298,7 @@ async def ensure_tables():
     # 18-Dec-2026: competent-person examination reports (Form - Rule 55A, TN Factories
     # Rules 1950, dated 07.10.2026) for the lifting machines, one PDF per machine,
     # attached by the machine's code so "View" on its row opens its own report.
-    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='lift_reports_2026_v3'"):
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='lift_reports_2026_v4'"):
         ldir = SEED_DIR / "lifting"
         for code, tag, tcno in _LIFT_REPORTS_2026:
             fn = f"Lifting_Inspection_{tag}.pdf"
@@ -312,7 +314,14 @@ async def ensure_tables():
                 "INSERT INTO calib_docs (category, item_id, title, file_name, mime, data, uploaded_by)"
                 " VALUES ('Lifting',$1,$2,$3,'application/pdf',$4,'import')",
                 iid, f"Examination report {tag} ({tcno})", fn, p.read_bytes())
-        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('lift_reports_2026_v3','done')"
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('lift_reports_2026_v4','done')"
+                         " ON CONFLICT (key) DO NOTHING")
+    # 18-Dec-2026: TT-02 examined 07.10.2026, next due 06.10.2027 (report DT/BS/PL/TT/2026/14).
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='tt02_dates'"):
+        await db.execute("UPDATE calib_items SET last_date='2026-10-07', next_due='2027-10-06', updated_at=now(),"
+                         " updated_by='fix: TT-02 dates' WHERE category='Lifting' AND code='TT-02'"
+                         " AND last_date IS NULL")
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('tt02_dates','done')"
                          " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
