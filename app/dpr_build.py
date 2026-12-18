@@ -341,7 +341,7 @@ def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
             "Working days", "Coils per working day", "Processed MT per working day",
             "Run hours", "Throughput (MT / run hour)", "Avg run time / coil (min)",
             "Part coils (processed < 95% of coil)", "Open entries in SAP (In Process)",
-            "Machine utilisation % (run hrs / (working days x 9 h))"]
+            "Utilisation % (TOTAL = overall)"]
     fmts = ["#,##0", "#,##0.000", "#,##0.000", "0.000", "0", "0.0", "#,##0.000",
             "#,##0.0", "0.00", "0", "#,##0", "#,##0", "0.0%"]
 
@@ -372,8 +372,7 @@ def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
         cols = [stats(s_) for s_ in sel]
         avail = working_days(a, b) * SHIFT_HOURS
         uts = [machine_run_hours(rows_by_machine.get(code, []), a, b) / avail if avail else None for code in codes]
-        vals = [u for u in uts if u is not None]
-        uts.append(sum(vals) / len(vals) if vals else None)
+        uts.append(sum(u for u in uts if u is not None) / len(codes) if avail else None)
         for j, u in enumerate(uts):
             cols[j].append(u)
         for i, k in enumerate(kpis):
@@ -412,44 +411,67 @@ def add_dashboard(wb, rows_by_machine, start, end, generated_at=None):
     r = max(r, t0 + 15) + 2
 
     # ---------- 2b. Machine utilisation by month
-    section(r, "2b. MACHINE UTILISATION - running hours / (working days x 9 h)"); r += 1
-    head(r, 1, ["Month", "Working days", "Available hrs"] + [f"{n} run hrs" for n in names[:3]]
-         + [f"{n} util %" for n in names[:3]] + ["Average util %"])
+    section(r, "2b. MACHINE UTILISATION = running hours / (working days x 9 h)"); r += 1
+    head(r, 1, ["Month", "Calendar days", "Sundays", "Holidays", "Working days", "Available hrs / machine",
+                "CTL-2 run hrs", "CTL 6-25 MM run hrs", "SHEARING run hrs", "Total run hrs (3 machines)",
+                "CTL-2 util %", "CTL 6-25 MM util %", "SHEARING util %", "OVERALL util % (3 machines)"])
+    ws.row_dimensions[r].height = 45
     t0 = r
+
+    def ut_row(r, label, a, b, fmt_lab, fill=None, bold=False):
+        days = (b - a).days + 1
+        sund = sum(1 for k in range(days) if (a + timedelta(days=k)).weekday() == 6)
+        hol = sum(1 for d in HOLIDAYS if a <= d <= b and d.weekday() != 6)
+        wd = working_days(a, b); avail = wd * SHIFT_HOURS
+        hrs = [machine_run_hours(rows_by_machine.get(code, []), a, b) for code in codes]
+        put(r, 1, label, fmt=fmt_lab, bold=True, fill=fill)
+        for c_, v, f_ in ((2, days, "0"), (3, sund, "0"), (4, hol, "0"), (5, wd, "0"), (6, avail, "#,##0")):
+            put(r, c_, v, fmt=f_, bold=bold, fill=fill)
+        for j, h in enumerate(hrs):
+            put(r, 7 + j, h, fmt="#,##0.0", bold=bold, fill=fill)
+            put(r, 11 + j, h / avail if avail else None, fmt="0.0%", bold=True, fill=fill)
+        put(r, 10, sum(hrs), fmt="#,##0.0", bold=True, fill=fill)
+        put(r, 14, sum(hrs) / (len(codes) * avail) if avail else None, fmt="0.0%", bold=True,
+            fill=fill or green)
+
     for (y, m) in months:
         a = date(y, m, 1)
-        b = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
-        b = min(b, end)
-        wd = working_days(a, b); avail = wd * SHIFT_HOURS
+        b = min(date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1), end)
         r += 1
-        put(r, 1, datetime(y, m, 1), fmt="mmm-yy", bold=True)
-        put(r, 2, wd, fmt="0"); put(r, 3, avail, fmt="#,##0")
-        hrs = [machine_run_hours(rows_by_machine.get(code, []), a, b) for code in codes]
-        for j, h in enumerate(hrs):
-            put(r, 4 + j, h, fmt="#,##0.0")
-            put(r, 7 + j, h / avail if avail else None, fmt="0.0%", bold=True)
-        put(r, 10, (sum(hrs) / (3 * avail)) if avail else None, fmt="0.0%", bold=True, fill=grey)
+        ut_row(r, datetime(y, m, 1), a, b, "mmm-yy")
     r += 1
-    put(r, 1, "TOTAL / YTD", bold=True, fill=grey)
-    wd = working_days(start, end); avail = wd * SHIFT_HOURS
-    put(r, 2, wd, fmt="0", bold=True, fill=grey); put(r, 3, avail, fmt="#,##0", bold=True, fill=grey)
-    hrs = [machine_run_hours(rows_by_machine.get(code, []), start, end) for code in codes]
-    for j, h in enumerate(hrs):
-        put(r, 4 + j, h, fmt="#,##0.0", bold=True, fill=grey)
-        put(r, 7 + j, h / avail if avail else None, fmt="0.0%", bold=True, fill=grey)
-    put(r, 10, sum(hrs) / (3 * avail) if avail else None, fmt="0.0%", bold=True, fill=grey)
-    ch = BarChart(); ch.type = "col"; ch.title = "Machine utilisation % by month"
-    ch.add_data(Reference(ws, min_col=7, max_col=9, min_row=t0, max_row=r - 1), titles_from_data=True)
-    ch.set_categories(Reference(ws, min_col=1, min_row=t0 + 1, max_row=r - 1))
-    ch.y_axis.numFmt = "0%"; ch.height = 7.5; ch.width = 17
-    ch.x_axis.delete = False; ch.y_axis.delete = False
-    ws.add_chart(ch, f"L{t0}")
+    ut_row(r, "TOTAL / YTD", start, end, None, fill=grey, bold=True)
+    last_m = r - 1
     r += 1
-    hol = ", ".join(f"{d:%d.%m} {n}" for d, n in sorted(HOLIDAYS.items()))
-    ws.cell(r, 1, f"Working days = all days except Sundays and holidays ({hol}). "
+    ws.cell(r, 1, "Overall util % = total run hours of the 3 machines / (3 x working days x 9 h). "
                   "Run hours = Coil In to Coil OUT per coil, overlapping entries merged, gaps over 12 h left out. "
-                  "Shearing entries in SAP start from May 2026, so its Jan-Apr utilisation is 0.").font = cal(9)
-    r = max(r, t0 + 15) + 2
+                  "Shearing entries in SAP start from May 2026, so its Jan-Apr utilisation is 0. "
+                  "Current month counted up to the report date.").font = cal(9)
+    r += 2
+
+    # chart below the table
+    ch = BarChart(); ch.type = "col"; ch.title = "Machine utilisation % by month"
+    ch.add_data(Reference(ws, min_col=11, max_col=13, min_row=t0, max_row=last_m), titles_from_data=True)
+    ch.set_categories(Reference(ws, min_col=1, min_row=t0 + 1, max_row=last_m))
+    ch.y_axis.numFmt = "0%"; ch.x_axis.delete = False; ch.y_axis.delete = False
+    ln = LineChart()
+    ln.add_data(Reference(ws, min_col=14, max_col=14, min_row=t0, max_row=last_m), titles_from_data=True)
+    for sr in ln.series: sr.smooth = False
+    ch += ln
+    ch.height = 8; ch.width = 26
+    ws.add_chart(ch, f"A{r}")
+    r += 17
+
+    # ---------- 2c. Holidays used for working days
+    section(r, f"2c. HOLIDAYS {start.year} (excluded from working days, along with all Sundays)"); r += 1
+    head(r, 1, ["Date", "Day", "Holiday", "Falls on Sunday?"])
+    for d, n in sorted(HOLIDAYS.items()):
+        if not (start <= d <= date(start.year, 12, 31)): continue
+        r += 1
+        put(r, 1, datetime.combine(d, time()), fmt="dd.mm.yyyy", bold=True)
+        put(r, 2, d.strftime("%A")); put(r, 3, n, align=lf)
+        put(r, 4, "Yes - already a Sunday" if d.weekday() == 6 else "No")
+    r += 3
 
     # ---------- 3. Last 14 days
     section(r, "3. LAST 14 DAYS - PROCESSED QTY (MT)"); r += 1
