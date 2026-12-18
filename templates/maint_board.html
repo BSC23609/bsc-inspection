@@ -115,6 +115,27 @@ a.cellbtn{text-decoration:none}
   <p id="gal_sub" style="font-size:12px;color:var(--muted);margin:2px 0 12px">Loading reports…</p>
   <div id="gal_body"></div>
 </div></div>
+
+<div class="panel" style="margin-top:16px"><div class="panel-body">
+  <div class="sect-h" style="margin-top:0">{{ icon('warn',16) }} Weekly Incomplete PM Report
+    <span class="sp" style="flex:1"></span>
+    <select id="wi_days" onchange="loadWI()" style="padding:6px 9px;border:1px solid var(--line-2);border-radius:8px;font-size:12.5px;font-family:inherit">
+      <option value="7">This week</option>
+      <option value="14">Last 14 days</option>
+      <option value="30">Last 30 days</option>
+    </select>
+    <span class="gal-tabs">
+      <button type="button" id="wt_table" class="gtab on" onclick="wiSet('table')">List</button>
+      <button type="button" id="wt_chart" class="gtab" onclick="wiSet('chart')">Chart</button>
+    </span>
+  </div>
+  <p id="wi_sub" style="font-size:12px;color:var(--muted);margin:2px 0 12px">Daily PM checks not completed — the same report sent every Saturday on WhatsApp &amp; email.</p>
+  <div id="wi_wrap" style="border:1px solid var(--line);border-radius:11px;overflow:auto;background:#fff;padding:10px;text-align:center;min-height:80px">
+    <img id="wi_img" alt="Weekly incomplete PM report" style="max-width:100%;height:auto;display:none">
+    <p id="wi_msg" style="font-size:12.5px;color:var(--muted);margin:22px 0">Loading…</p>
+  </div>
+  <p style="margin:10px 0 0"><a href="#" id="wi_open" target="_blank" rel="noopener" style="font-size:12px;color:#0a66c2;font-weight:600">Open full size &#8599;</a></p>
+</div></div>
 </div>
 
 <!-- complete modal -->
@@ -376,7 +397,25 @@ function renderGallery(d){
   }).join('');
 }
 document.getElementById('scrim').addEventListener('click',function(e){if(e.target===this)closeM();});
+var WI_VIEW='table';
+function wiSet(v){if(v===WI_VIEW)return;WI_VIEW=v;
+  document.getElementById('wt_table').classList.toggle('on',v==='table');
+  document.getElementById('wt_chart').classList.toggle('on',v==='chart');
+  loadWI();}
+function loadWI(){
+  var days=(document.getElementById('wi_days').value||'7');
+  var base=(WI_VIEW==='chart')?'/maint/dashboard/weekly-incomplete-chart.png':'/maint/dashboard/weekly-incomplete.png';
+  var url=base+'?days='+days+'&t='+Date.now();
+  var img=document.getElementById('wi_img'),msg=document.getElementById('wi_msg');
+  img.style.display='none';msg.style.display='';msg.textContent='Loading…';
+  img.onload=function(){img.style.display='';msg.style.display='none';};
+  img.onerror=function(){img.style.display='none';msg.style.display='';
+    msg.innerHTML='Could not load the report. <a href="#" onclick="loadWI();return false" style="color:#0a66c2;font-weight:700">Retry</a>';};
+  document.getElementById('wi_open').href=url;
+  img.src=url;
+}
 load();
 loadGallery();
+loadWI();
 </script>
 {% endblock %}
