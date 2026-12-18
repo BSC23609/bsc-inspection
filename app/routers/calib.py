@@ -224,6 +224,12 @@ async def ensure_tables():
                          " updated_by='fix: M1-006 dates' WHERE code='M1-006' AND category='Calibration'")
         await db.execute("INSERT INTO calib_settings (key, value) VALUES ('fix_m1006_dates','done')"
                          " ON CONFLICT (key) DO NOTHING")
+    # 18-Dec-2026: vernier caliper M1-006 location is Chennai (was Salem).
+    if not await db.fetchval("SELECT 1 FROM calib_settings WHERE key='fix_m1006_chennai'"):
+        await db.execute("UPDATE calib_items SET location='CHENNAI', updated_at=now(),"
+                         " updated_by='fix: M1-006 location' WHERE code='M1-006' AND category='Calibration'")
+        await db.execute("INSERT INTO calib_settings (key, value) VALUES ('fix_m1006_chennai','done')"
+                         " ON CONFLICT (key) DO NOTHING")
     _READY = True
 
 
