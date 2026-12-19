@@ -60,9 +60,10 @@ def fmt_min(mins):
 
 
 def _trim_num(x):
-    """Round a number to at most 2 decimals and drop trailing zeros: 27.80498->27.8, 3.78->3.78, 1250->1250."""
+    """Round a number to at most 3 decimals and drop trailing zeros: 27.80498->27.805, 6.989->6.989,
+    3.78->3.78, 1250->1250. (3 decimals so thickness readings like 6.989 mm are not cut to 6.99.)"""
     try:
-        s = f"{float(x):.2f}"
+        s = f"{float(x):.3f}"
     except (TypeError, ValueError):
         return str(x)
     if "." in s:

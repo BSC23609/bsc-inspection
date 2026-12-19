@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       step:
-        description: 'scan | summary | apply'
+        description: 'scan | summary | apply | rebuild'
         default: 'scan'
       force:
         description: 're-read PDFs already scanned (1 = yes)'
@@ -43,6 +43,18 @@ jobs:
               if ! echo "$r" | jq -e '.ok' >/dev/null 2>&1; then sleep 20; continue; fi
               [ "$(echo "$r" | jq -r '.remaining')" = "0" ] && break
               skip=$(echo "$r" | jq -r '.done_through')
+            done
+          fi
+          if [ "${{ inputs.step }}" = "rebuild" ]; then
+            for src in log db; do
+              skip=0
+              while true; do
+                r=$(curl -sS --max-time 280 "$BASE/quality/admin/backfill-pdfs?token=$TOK&source=$src&limit=10&skip=$skip" || echo '{}')
+                echo "$src $(echo "$r" | jq -c '{done_through,remaining,saved_this_page}' 2>/dev/null)"
+                if ! echo "$r" | jq -e '.ok' >/dev/null 2>&1; then sleep 20; continue; fi
+                [ "$(echo "$r" | jq -r '.remaining')" = "0" ] && break
+                skip=$(echo "$r" | jq -r '.done_through')
+              done
             done
           fi
           echo "---- summary ----"
