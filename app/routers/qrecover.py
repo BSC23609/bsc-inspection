@@ -50,51 +50,97 @@ def _field(text, label, nxt):
     return m.group(1).strip() if m else ""
 
 
+def _num(t):
+    return re.match(r"^-?\d+(\.\d+)?$", t or "") is not None
+
+
 def parse_pdf(data: bytes) -> dict:
+    """Read header + measurement table from an original CTL report. Two layouts exist:
+    - Jul-Sep 2026: 'MEASUREMENTS BY CUT LENGTH' with 'Cut Length: N mm' groups and a Sheet No column
+    - Mar-Jun 2026: 'Sheet Measurements' (thk, width, length, diag 1, diag 2, line speed, remarks),
+      sheet no often blank -> grouped by cut length (length rounded to 100 mm)."""
     from pypdf import PdfReader
     text = "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+
+    def rx(pat):
+        m = re.search(pat, text)
+        v = m.group(1).strip() if m else ""
+        return "" if v in ("-", "—") else v
     out = {
-        "batch": _field(text, "Batch Number", r"\n"),
-        "coil": _field(text, "Coil Number", "Batch Number"),
-        "date": _field(text, r"\bDate", r"\n"),
-        "time": _field(text, r"\nTime", "Machine"),
-        "machine": _field(text, "Machine", r"\n"),
+        "batch": rx(r"Batch Number[ \t]+([^\n]*)"),
+        "coil": rx(r"Coil Number[ \t]+(\S+)"),
+        "date": rx(r"Date of Inspection[ \t]+(\d{4}-\d{2}-\d{2})") or rx(r"\bDate[ \t]+(\d{4}-\d{2}-\d{2})"),
+        "time": rx(r"\bTime[ \t]+(\d{1,2}:\d{2})"),
+        "machine": rx(r"Machine[ \t]+(CTL[^\n]*)"),
         "groups": [],
     }
+    if out["batch"].lower().startswith("make"):
+        out["batch"] = ""
+    stop = ("processed quantity", "rejection", "quality checklist", "operator", "final measurements",
+            "number calculation", "remarks", "sign-off", "photos", "overall")
     i = text.find("MEASUREMENTS BY CUT LENGTH")
+    if i >= 0:                                   # newer layout
+        groups, cur = [], None
+        for raw in text[i:].split("\n")[1:]:
+            line = raw.strip(); low = line.lower()
+            if not line or any(low.startswith(n) for n in HEADER_NOISE) or low.startswith("submitted"):
+                continue
+            if low.startswith(stop):
+                break
+            m = re.match(r"cut length:\s*([\d.]+)", low)
+            if m:
+                cur = {"cut_length": m.group(1), "sheets": []}; groups.append(cur); continue
+            if low.startswith("sheet no"):
+                continue
+            tok = line.split()
+            if cur is not None and tok and re.match(r"^\d+[A-Za-z]?$", tok[0]):
+                keys = ("sheet_no", "thickness", "width", "length", "d1", "d2")
+                s = {k: (tok[j] if j < len(tok) else "") for j, k in enumerate(keys)}
+                s["line_speed"] = ""; s["remarks"] = " ".join(tok[6:])
+                cur["sheets"].append(s)
+        out["groups"] = [g for g in groups if g["sheets"]]
+        return out
+    i = text.find("Sheet Measurements")
     if i < 0:
         return out
-    groups, cur = [], None
+    sheets = []
     for raw in text[i:].split("\n")[1:]:
-        line = raw.strip()
-        low = line.lower()
-        if not line or any(low.startswith(n) for n in HEADER_NOISE) or low.startswith("submitted"):
+        line = raw.strip(); low = line.lower()
+        if not line or low.startswith("sheet no") or any(low.startswith(n) for n in HEADER_NOISE) \
+                or low.startswith("bharat steel"):
             continue
-        if low.startswith(("processed quantity", "rejection", "quality checklist", "operator",
-                           "final measurements", "number calculation", "remarks")):
+        if low.startswith(stop):
             break
-        m = re.match(r"cut length:\s*([\d.]+)", low)
-        if m:
-            cur = {"cut_length": m.group(1), "sheets": []}
-            groups.append(cur)
-            continue
-        if low.startswith("sheet no"):
-            continue
         tok = line.split()
-        if cur is not None and tok and re.match(r"^\d+[A-Za-z]?$", tok[0]):
-            keys = ("sheet_no", "thickness", "width", "length", "d1", "d2")
-            nums = tok[:6]
-            s = {k: (nums[j] if j < len(nums) else "") for j, k in enumerate(keys)}
-            s["line_speed"] = ""
-            s["remarks"] = " ".join(tok[6:])
-            cur["sheets"].append(s)
-    out["groups"] = [g for g in groups if g["sheets"]]
+        n = 0
+        while n < len(tok) and _num(tok[n]):
+            n += 1
+        if n < 5:
+            continue
+        if n >= 7 and re.match(r"^\d+$", tok[0]):
+            sno, vals = tok[0], tok[1:n]
+        elif n == 6 and re.match(r"^\d+$", tok[0]) and "." in tok[1] and "." not in tok[0]:
+            sno, vals = tok[0], tok[1:n]       # sheet no + 5 values, no line speed
+        else:
+            sno, vals = "", tok[:n]
+        keys = ("thickness", "width", "length", "d1", "d2", "line_speed")
+        s = {"sheet_no": sno, **{k: (vals[j] if j < len(vals) else "") for j, k in enumerate(keys)}}
+        s["remarks"] = " ".join(tok[n:] + vals[6:])
+        sheets.append(s)
+    by = {}
+    for s in sheets:
+        try:
+            cl = str(int(round(float(s["length"]) / 100.0) * 100))
+        except ValueError:
+            cl = ""
+        by.setdefault(cl, []).append(s)
+    out["groups"] = [{"cut_length": k, "sheets": v} for k, v in by.items()]
     return out
 
 
 # ------------------------------------------------------------------ 1. scan
 @router.get("/scan")
-async def scan(token: str = Query(""), skip: int = Query(0), folders: int = Query(3)):
+async def scan(token: str = Query(""), skip: int = Query(0), folders: int = Query(3), force: int = Query(0)):
     """Parse the original PDFs of `folders` date folders starting at index `skip`."""
     _auth(token)
     await ensure_table()
@@ -110,7 +156,7 @@ async def scan(token: str = Query(""), skip: int = Query(0), folders: int = Quer
                 if f["is_folder"] or not ORIG_RE.search(f["name"]):
                     continue
                 path = f"{mpath}/{f['name']}"
-                if await db.fetchval("SELECT 1 FROM quality_recover WHERE path=$1 AND error IS NULL", path):
+                if not force and await db.fetchval("SELECT 1 FROM quality_recover WHERE path=$1 AND error IS NULL", path):
                     continue
                 err, p = None, {"groups": []}
                 try:
@@ -156,13 +202,15 @@ async def _match():
     hmap = xlsxlog.header_map(cols)
     cg_idx = hmap.get("cut groups")
     recs = [dict(r) for r in await db.fetch("SELECT * FROM quality_recover")]
-    by_file, by_key = {}, {}
+    by_file, by_key, by_coil = {}, {}, {}
     for i, r in enumerate(rows):
         fn = _norm(xlsxlog.cell(r, hmap, "File Name"))
         if fn:
             by_file.setdefault(fn, []).append(i)
         k = (_norm(xlsxlog.cell(r, hmap, "Batch Number", "Batch")), xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date")))
         by_key.setdefault(k, []).append(i)
+        kc = (_norm(xlsxlog.cell(r, hmap, "Coil Number")), k[1])
+        by_coil.setdefault(kc, []).append(i)
 
     def cg_empty(i):
         v = rows[i][cg_idx] if cg_idx is not None and cg_idx < len(rows[i]) else ""
@@ -192,6 +240,9 @@ async def _match():
             for b in {_norm(r["batch"]), _norm(m.group(1)) if m else ""} - {""}:
                 for dd in dates:
                     cand += [i for i in by_key.get((b, dd), []) if i not in used and i not in cand]
+            if not cand and r["coil"]:
+                for dd in dates:
+                    cand += [i for i in by_coil.get((_norm(r["coil"]), dd), []) if i not in used and i not in cand]
             if len(cand) > 1 and r["insp_time"]:
                 t = [i for i in cand if xlsxlog.cell(rows[i], hmap, "Time").strip()[:5] == r["insp_time"][:5]]
                 cand = t or cand

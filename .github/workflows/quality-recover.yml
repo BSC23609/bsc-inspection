@@ -9,6 +9,9 @@ on:
       step:
         description: 'scan | summary | apply'
         default: 'scan'
+      force:
+        description: 're-read PDFs already scanned (1 = yes)'
+        default: '0'
 
 jobs:
   recover:
@@ -24,7 +27,7 @@ jobs:
           if [ "${{ inputs.step }}" = "scan" ]; then
             skip=0
             while [ -n "$skip" ] && [ "$skip" != "null" ]; do
-              r=$(curl -sS --max-time 280 "$BASE/quality/admin/recover/scan?token=$TOK&skip=$skip&folders=3" || echo '{}')
+              r=$(curl -sS --max-time 280 "$BASE/quality/admin/recover/scan?token=$TOK&skip=$skip&folders=3&force=${{ inputs.force }}" || echo '{}')
               echo "$r" | head -c 300; echo
               nxt=$(echo "$r" | jq -r '.next_skip // empty' 2>/dev/null)
               if ! echo "$r" | jq -e '.ok' >/dev/null 2>&1; then echo "retrying $skip"; sleep 20; continue; fi
