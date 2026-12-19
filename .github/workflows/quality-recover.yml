@@ -1,0 +1,46 @@
+name: Recover old CTL measurements
+
+# step=scan    read the original PDFs (no OneDrive changes) and print the match summary
+# step=summary print the match summary only
+# step=apply   write the recovered measurements into Quality_Log.xlsx, then rebuild the PDFs
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'scan | summary | apply'
+        default: 'scan'
+
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Run
+        env:
+          BASE: https://qms.bharatsteels.in
+          TOK: BSC%40123
+        run: |
+          set -u
+          if [ "${{ inputs.step }}" = "scan" ]; then
+            skip=0
+            while [ -n "$skip" ] && [ "$skip" != "null" ]; do
+              r=$(curl -sS --max-time 280 "$BASE/quality/admin/recover/scan?token=$TOK&skip=$skip&folders=3" || echo '{}')
+              echo "$r" | head -c 300; echo
+              nxt=$(echo "$r" | jq -r '.next_skip // empty' 2>/dev/null)
+              if ! echo "$r" | jq -e '.ok' >/dev/null 2>&1; then echo "retrying $skip"; sleep 20; continue; fi
+              skip=$nxt
+            done
+          fi
+          if [ "${{ inputs.step }}" = "apply" ]; then
+            curl -sS --max-time 280 "$BASE/quality/admin/recover/apply?token=$TOK&confirm=yes"; echo
+            skip=0
+            while true; do
+              r=$(curl -sS --max-time 280 "$BASE/quality/admin/backfill-pdfs?token=$TOK&source=log&limit=10&skip=$skip" || echo '{}')
+              echo "$r" | jq -c '{done_through,remaining,saved_this_page}' 2>/dev/null || echo "$r" | head -c 300
+              if ! echo "$r" | jq -e '.ok' >/dev/null 2>&1; then sleep 20; continue; fi
+              [ "$(echo "$r" | jq -r '.remaining')" = "0" ] && break
+              skip=$(echo "$r" | jq -r '.done_through')
+            done
+          fi
+          echo "---- summary ----"
+          curl -sS --max-time 280 "$BASE/quality/admin/recover/summary?token=$TOK"
