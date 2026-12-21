@@ -166,6 +166,64 @@ def _add_docblock(page, docno, rev, dated, top_start, size, leading,
     _overlay(page, draw)
 
 
+def _all_fragments(page):
+    frags = []
+
+    def vis(text, cm, tm, fontdict, fontsize):
+        if text and text.strip():
+            tx, ty = tm[4], tm[5]
+            dx = cm[0] * tx + cm[2] * ty + cm[4]
+            dy = cm[1] * tx + cm[3] * ty + cm[5]
+            scale = (cm[0] ** 2 + cm[1] ** 2) ** 0.5
+            frags.append((text.strip(), dx, dy, fontsize * scale))
+
+    page.extract_text(visitor_text=vis)
+    return frags
+
+
+def clean_current_meta_bytes(pdf_bytes: bytes, line: str):
+    """For current formats (CTL C / Shearing NEW) only: white out the
+    'Report #...' line and the date line beneath it in the top-right, leaving
+    just the 3-line document-control block. Visual-only (overlay). Safe to
+    re-run. Returns (out_bytes_or_None, status, fmt)."""
+    try:
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        text = _first_page_text(reader)
+        fmt = classify(text, line)
+        if fmt not in ("ctl_c", "sh_new"):
+            return None, "skip", fmt
+        page = reader.pages[0]
+        W = float(page.mediabox.width)
+        frags = _all_fragments(page)
+        rep = next((f for f in frags if "Report #" in f[0]), None)
+        if not rep:
+            return None, "nomatch", fmt
+        _, rx, ry, rsz = rep
+        # date line: a fragment just below Report# on the right half
+        dte = None
+        for t, dx, dy, sz in frags:
+            if dx > W / 2 and (ry - 16) <= dy < (ry - 2):
+                dte = (t, dx, dy, sz)
+                break
+        left = min(rx, dte[1] if dte else rx) - 4.0
+        bottom = (dte[2] if dte else (ry - 11)) - 0.30 * rsz
+        top = ry + 0.80 * rsz
+
+        def draw(c, Wd, H):
+            c.setFillColor(white)
+            c.rect(left, bottom, (Wd - 16) - left, top - bottom, stroke=0, fill=1)
+
+        _overlay(page, draw)
+        writer = PdfWriter()
+        for p in reader.pages:
+            writer.add_page(p)
+        out = io.BytesIO()
+        writer.write(out)
+        return out.getvalue(), "done", fmt
+    except Exception as e:
+        return None, "error", f"{type(e).__name__}: {str(e)[:160]}"
+
+
 def stamp_bytes(pdf_bytes: bytes, line: str):
     """Classify and stamp one report. line is 'ctl' or 'sh'.
     Returns (out_bytes_or_None, status, fmt):

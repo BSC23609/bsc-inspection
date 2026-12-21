@@ -10,6 +10,10 @@ on:
         description: "all | ctl | sh"
         default: "all"
         required: true
+      op:
+        description: "stamp | cleanmeta (remove Report#/date on current formats)"
+        default: "stamp"
+        required: true
 jobs:
   stamp:
     runs-on: ubuntu-latest
@@ -17,7 +21,7 @@ jobs:
     steps:
       - name: Stamp document-control block onto stored inspection PDFs
         run: |
-          url="https://qms.bharatsteels.in/quality/admin/stamp-docno?token=BSC%40123&line=${{ inputs.line }}&limit=5&commit=${{ inputs.commit }}"
+          url="https://qms.bharatsteels.in/quality/admin/stamp-docno?token=BSC%40123&line=${{ inputs.line }}&limit=5&commit=${{ inputs.commit }}&op=${{ inputs.op }}"
           final="{}"
           for i in $(seq 1 30000); do
             resp=$(curl -fsS --max-time 110 "$url" || echo '{}')

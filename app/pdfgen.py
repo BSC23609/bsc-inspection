@@ -411,8 +411,7 @@ def build_quality_pdf(d: dict, rec_id, mp_spec) -> bytes:
                    Paragraph("Cut-to-Length Quality Report", st["sub"])]
     # Document-control block (top-right): BSCQMS-PRD-008/1 REV 03, effective 12-10-2026.
     meta = Paragraph(
-        "BSCQMS-PRD-008/1<br/>REV 03<br/>DATED: 12-10-2026<br/>"
-        f"Report #{rec_id}<br/>{str(d.get('date') or '')[:10]} {d.get('time') or ''}", st["meta"])
+        "BSCQMS-PRD-008/1<br/>REV 03<br/>DATED: 12-10-2026", st["meta"])
     head = Table([[logo, title_block, meta]], colWidths=[125, None, 125])
     head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "LEFT"),
                               ("LINEBELOW", (0, 0), (-1, 0), 1.1, BRAND), ("BOTTOMPADDING", (0, 0), (-1, 0), 8)]))
@@ -572,8 +571,7 @@ def build_shearing_pdf(d: dict, rec_id, mp_spec) -> bytes:
                    Paragraph("Shearing Line Quality Report", st["sub"])]
     # Document-control block (top-right): BSCQMS-PRD-008/2 REV 02, effective 12-10-2026.
     meta = Paragraph(
-        "BSCQMS-PRD-008/2<br/>REV 02<br/>DATED: 12-10-2026<br/>"
-        f"Report #{rec_id}<br/>{str(d.get('date') or '')[:10]}", st["meta"])
+        "BSCQMS-PRD-008/2<br/>REV 02<br/>DATED: 12-10-2026", st["meta"])
     head = Table([[logo, title_block, meta]], colWidths=[125, None, 125])
     head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "LEFT"),
                               ("LINEBELOW", (0, 0), (-1, 0), 1.1, BRAND), ("BOTTOMPADDING", (0, 0), (-1, 0), 8)]))

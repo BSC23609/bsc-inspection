@@ -22,7 +22,7 @@ from .. import graph
 from ..auth import current_employee
 from ..config import ONEDRIVE_BASE
 from .. import config as _cfg
-from ..docno_stamp import stamp_bytes
+from ..docno_stamp import stamp_bytes, clean_current_meta_bytes
 
 AGENT_TOKEN = getattr(_cfg, "AGENT_TOKEN", "BSC@123")
 
@@ -59,6 +59,7 @@ async def stamp_docno(
     fo: int = Query(default=0),                 # cursor: file offset
     limit: int = Query(default=5),              # files per call
     commit: int = Query(default=0),             # 0 = dry-run, 1 = write
+    op: str = Query(default="stamp"),           # stamp | cleanmeta (remove Report#/date on current formats)
     # running totals carried across calls
     p: int = Query(default=0), up: int = Query(default=0), al: int = Query(default=0),
     un: int = Query(default=0), er: int = Query(default=0), a: int = Query(default=0),
@@ -113,10 +114,13 @@ async def stamp_docno(
             if pdf is None:
                 pg["er"] += 1
                 continue
-            out, status, fmt = stamp_bytes(pdf, cl)
-            if status == "already":
+            if op == "cleanmeta":
+                out, status, fmt = clean_current_meta_bytes(pdf, cl)
+            else:
+                out, status, fmt = stamp_bytes(pdf, cl)
+            if status in ("already", "nomatch"):
                 pg["al"] += 1
-            elif status == "unknown":
+            elif status in ("unknown", "skip"):
                 pg["un"] += 1
             elif status == "error":
                 pg["er"] += 1
@@ -141,7 +145,7 @@ async def stamp_docno(
            "so": so + pg["so"], "sn": sn + pg["sn"]}
     remaining = 1 if cl else 0
     base_url = (f"https://qms.bharatsteels.in/quality/admin/stamp-docno"
-                f"?token={token}&line={line}&limit={limit}&commit={commit}")
+                f"?token={token}&line={line}&limit={limit}&commit={commit}&op={op}")
     out = {
         "ok": True, "commit": bool(commit), "at": at,
         "page": pg, "totals": tot,
