@@ -1,0 +1,46 @@
+name: Doc-number stamp (CTL + Shearing)
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "0 = dry-run (counts only, writes nothing) | 1 = write the stamps"
+        default: "0"
+        required: true
+      line:
+        description: "all | ctl | sh"
+        default: "all"
+        required: true
+jobs:
+  stamp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Stamp document-control block onto stored inspection PDFs
+        run: |
+          url="https://qms.bharatsteels.in/quality/admin/stamp-docno?token=BSC%40123&line=${{ inputs.line }}&limit=5&commit=${{ inputs.commit }}"
+          final="{}"
+          for i in $(seq 1 30000); do
+            resp=$(curl -fsS --max-time 110 "$url" || echo '{}')
+            rem=$(echo "$resp" | jq -r '.remaining // 0' 2>/dev/null || echo 0)
+            at=$(echo "$resp" | jq -r '.at // ""' 2>/dev/null || echo "")
+            tot=$(echo "$resp" | jq -c '.totals // {}' 2>/dev/null || echo '{}')
+            final="$tot"
+            if [ $((i % 20)) -eq 0 ] || [ "$rem" = "0" ]; then
+              echo "[$i] at=$at remaining=$rem totals=$tot"
+            fi
+            nxt=$(echo "$resp" | jq -r '.next_url // ""' 2>/dev/null || echo "")
+            if [ "$rem" = "0" ] || [ -z "$nxt" ] || [ "$nxt" = "null" ]; then
+              break
+            fi
+            url="$nxt"
+            sleep 0.2
+          done
+          echo "commit=${{ inputs.commit }} line=${{ inputs.line }}"
+          echo "FINAL_TOTALS=$final"
+          echo "## Doc-number stamp result" >> "$GITHUB_STEP_SUMMARY"
+          echo "commit=\`${{ inputs.commit }}\`  line=\`${{ inputs.line }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          echo "$final" | jq '.' >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "$final" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "Legend: p=processed up=uploaded al=already un=unknown er=error | a=CTL-A b=CTL-B c=CTL-C so=SH-old sn=SH-new" >> "$GITHUB_STEP_SUMMARY"

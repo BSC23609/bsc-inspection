@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import APP_NAME
-from app.routers import pages, dg, coil, quality, shearing, pdi, eightd, complaint, admin, customer, pwa, forgot, maint, analysis, purchase, consumer, inspcoverage, calib, dpr, qrecover
+from app.routers import pages, dg, coil, quality, shearing, pdi, eightd, complaint, admin, customer, pwa, forgot, maint, analysis, purchase, consumer, inspcoverage, calib, dpr, qrecover, docno
 
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -52,6 +52,7 @@ app.include_router(inspcoverage.router)
 app.include_router(calib.router)
 app.include_router(dpr.router)
 app.include_router(qrecover.router)
+app.include_router(docno.router)
 
 
 @app.get("/healthz")
