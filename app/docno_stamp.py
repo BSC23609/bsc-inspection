@@ -195,23 +195,22 @@ def clean_current_meta_bytes(pdf_bytes: bytes, line: str):
         page = reader.pages[0]
         W = float(page.mediabox.width)
         frags = _all_fragments(page)
-        rep = next((f for f in frags if "Report #" in f[0]), None)
-        if not rep:
+        # Anchor to the block's own "DATED:" line (the 3rd block line); the
+        # Report#/date meta sits in the band just below it, in the right column.
+        dated = next((f for f in frags if "DATED:" in f[0]), None)
+        if not dated:
             return None, "nomatch", fmt
-        _, rx, ry, rsz = rep
-        # date line: a fragment just below Report# on the right half
-        dte = None
-        for t, dx, dy, sz in frags:
-            if dx > W / 2 and (ry - 16) <= dy < (ry - 2):
-                dte = (t, dx, dy, sz)
-                break
-        left = min(rx, dte[1] if dte else rx) - 4.0
-        bottom = (dte[2] if dte else (ry - 11)) - 0.30 * rsz
-        top = ry + 0.80 * rsz
+        dy = dated[2]  # DATED baseline (device y, up)
+        # White a fixed band below the block across the right meta column,
+        # staying clear of the block above and the header rule below.
+        top = dy - 4.0
+        bottom = dy - 32.0
+        left = W - 135.0
+        right = W - 12.0
 
         def draw(c, Wd, H):
             c.setFillColor(white)
-            c.rect(left, bottom, (Wd - 16) - left, top - bottom, stroke=0, fill=1)
+            c.rect(left, bottom, right - left, top - bottom, stroke=0, fill=1)
 
         _overlay(page, draw)
         writer = PdfWriter()
