@@ -219,6 +219,17 @@ def _submitted_str(r):
     return str(dt or "")[:19]
 
 
+# Document control for the Coil Inward report, one revision per layout.
+# build_coil_pdf prints the current one; docno_stamp uses all three on stored PDFs.
+INWARD_DOCNO = "BSCQMS-QUA-001"
+INWARD_REVS = {
+    "REV 01": "25-03-2026",   # "Coil Inward Inspection Report"
+    "REV 02": "01-06-2026",   # "Mother Coil Inspection Report" with Ref: BSC-...
+    "REV 03": "12-10-2026",   # current layout
+}
+INWARD_CURRENT = "REV 03"
+
+
 def build_coil_pdf(r: dict, coil_img: bytes | None = None, sticker_img: bytes | None = None) -> bytes:
     """One Coil Inward record as a clean, brand-blue A4 report (legacy layout: label|value
     grid, Submitted line, separate Inspection & Remarks sections, and embedded photos when
@@ -227,9 +238,9 @@ def build_coil_pdf(r: dict, coil_img: bytes | None = None, sticker_img: bytes | 
     doc = SimpleDocTemplate(buf, pagesize=A4,
                             leftMargin=34, rightMargin=34, topMargin=26, bottomMargin=30)
     st = {
-        "title": ParagraphStyle("t", fontName="Helvetica-Bold", fontSize=14, textColor=BRAND, alignment=2, leading=17),
-        "sub": ParagraphStyle("s", fontName="Helvetica", fontSize=8, textColor=MUT, alignment=2),
-        "ref": ParagraphStyle("rf", fontName="Helvetica-Bold", fontSize=8, textColor=BRAND, alignment=2),
+        "title": ParagraphStyle("t", fontName="Helvetica-Bold", fontSize=14, textColor=BRAND, alignment=1, leading=17),
+        "sub": ParagraphStyle("s", fontName="Helvetica", fontSize=8, textColor=MUT, alignment=1),
+        "ref": ParagraphStyle("rf", fontName="Helvetica-Bold", fontSize=9, textColor=DARK, alignment=2, leading=12),
         "sec": ParagraphStyle("se", fontName="Helvetica-Bold", fontSize=9, textColor="white", leading=12),
         "lab": ParagraphStyle("l", fontName="Helvetica-Bold", fontSize=8, textColor=DARK, leading=11),
         "val": ParagraphStyle("v", fontName="Helvetica", fontSize=9, textColor=colors.HexColor("#0e1524"), leading=12),
@@ -248,10 +259,11 @@ def build_coil_pdf(r: dict, coil_img: bytes | None = None, sticker_img: bytes | 
     wheels = str(r.get("wheels_india") or "").strip().lower() in ("yes", "y", "true", "1")
     rep_title = "COIL INWARD INSPECTION"
     sub = "Mother Coil Inspection Report"
-    rid = r.get("id")
-    right = [Paragraph(rep_title, st["title"]), Paragraph(sub, st["sub"]),
-             Paragraph(f"Report #{rid}" if rid not in (None, "") else "", st["ref"])]
-    head = Table([[logo, right]], colWidths=[150, None])
+    title_block = [Paragraph(rep_title, st["title"]), Paragraph(sub, st["sub"])]
+    # Document-control block (top-right): BSCQMS-QUA-001, current revision (same look as CTL / Shearing).
+    meta = Paragraph("<br/>".join([INWARD_DOCNO, INWARD_CURRENT,
+                                   "DATED: " + INWARD_REVS[INWARD_CURRENT]]), st["ref"])
+    head = Table([[logo, title_block, meta]], colWidths=[125, None, 125])
     head.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("ALIGN", (0, 0), (0, 0), "LEFT"),

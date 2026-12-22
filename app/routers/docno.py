@@ -28,9 +28,12 @@ AGENT_TOKEN = getattr(_cfg, "AGENT_TOKEN", "BSC@123")
 
 router = APIRouter(prefix="/quality", tags=["docno"])
 
-BASE = {"ctl": f"{ONEDRIVE_BASE}/Quality/PDF", "sh": f"{ONEDRIVE_BASE}/Shearing/PDF"}
-SUBS = {"ctl": ["CTL-1", "CTL-2"], "sh": [""]}
-FMT_KEY = {"ctl_a": "a", "ctl_b": "b", "ctl_c": "c", "sh_old": "so", "sh_new": "sn"}
+BASE = {"ctl": f"{ONEDRIVE_BASE}/Quality/PDF", "sh": f"{ONEDRIVE_BASE}/Shearing/PDF",
+        "inw": f"{ONEDRIVE_BASE}/Inward/PDF"}
+SUBS = {"ctl": ["CTL-1", "CTL-2"], "sh": [""], "inw": [""]}
+LINES = ["ctl", "sh", "inw"]
+FMT_KEY = {"ctl_a": "a", "ctl_b": "b", "ctl_c": "c", "sh_old": "so", "sh_new": "sn",
+           "inw_a": "ia", "inw_b": "ib", "inw_c1": "ic", "inw_c2": "ic"}
 MAX_LEAVES_PER_CALL = 60   # guard against pathological empty-folder runs
 
 
@@ -52,7 +55,7 @@ async def _pdfs(gtoken, leaf):
 @router.get("/admin/stamp-docno")
 async def stamp_docno(
     token: str = Query(default=""),
-    line: str = Query(default="all"),          # ctl | sh | all  (scope)
+    line: str = Query(default="all"),          # ctl | sh | inw | all  (scope)
     cur_line: str = Query(default=""),          # cursor: active line
     di: int = Query(default=0),                 # cursor: date index
     si: int = Query(default=0),                 # cursor: sub index
@@ -64,15 +67,16 @@ async def stamp_docno(
     p: int = Query(default=0), up: int = Query(default=0), al: int = Query(default=0),
     un: int = Query(default=0), er: int = Query(default=0), a: int = Query(default=0),
     b: int = Query(default=0), c: int = Query(default=0), so: int = Query(default=0),
-    sn: int = Query(default=0),
+    sn: int = Query(default=0), ia: int = Query(default=0), ib: int = Query(default=0),
+    ic: int = Query(default=0),
     emp: dict = Depends(current_employee),
 ):
     if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
         raise HTTPException(403, "Admins only")
 
-    scope = ["ctl", "sh"] if line == "all" else [x for x in ["ctl", "sh"] if x == line]
+    scope = LINES if line == "all" else [x for x in LINES if x == line]
     if not scope:
-        raise HTTPException(400, "line must be ctl, sh or all")
+        raise HTTPException(400, "line must be ctl, sh, inw or all")
     cl = cur_line or scope[0]
     if cl not in scope:
         cl = scope[0]
@@ -80,7 +84,8 @@ async def stamp_docno(
     budget = max(1, min(int(limit or 5), 10))
     gtoken = await graph.get_token()
 
-    pg = {"p": 0, "up": 0, "al": 0, "un": 0, "er": 0, "a": 0, "b": 0, "c": 0, "so": 0, "sn": 0}
+    pg = {"p": 0, "up": 0, "al": 0, "un": 0, "er": 0, "a": 0, "b": 0, "c": 0, "so": 0, "sn": 0,
+          "ia": 0, "ib": 0, "ic": 0}
     date_cache = {}
     leaves_seen = 0
     at = ""
@@ -142,7 +147,8 @@ async def stamp_docno(
 
     tot = {"p": p + pg["p"], "up": up + pg["up"], "al": al + pg["al"], "un": un + pg["un"],
            "er": er + pg["er"], "a": a + pg["a"], "b": b + pg["b"], "c": c + pg["c"],
-           "so": so + pg["so"], "sn": sn + pg["sn"]}
+           "so": so + pg["so"], "sn": sn + pg["sn"],
+           "ia": ia + pg["ia"], "ib": ib + pg["ib"], "ic": ic + pg["ic"]}
     remaining = 1 if cl else 0
     base_url = (f"https://qms.bharatsteels.in/quality/admin/stamp-docno"
                 f"?token={token}&line={line}&limit={limit}&commit={commit}&op={op}")
@@ -156,7 +162,8 @@ async def stamp_docno(
         out["next_url"] = (
             f"{base_url}&cur_line={cl}&di={di}&si={si}&fo={fo}"
             f"&p={tot['p']}&up={tot['up']}&al={tot['al']}&un={tot['un']}&er={tot['er']}"
-            f"&a={tot['a']}&b={tot['b']}&c={tot['c']}&so={tot['so']}&sn={tot['sn']}")
+            f"&a={tot['a']}&b={tot['b']}&c={tot['c']}&so={tot['so']}&sn={tot['sn']}"
+            f"&ia={tot['ia']}&ib={tot['ib']}&ic={tot['ic']}")
     else:
         out["note"] = ("Scan complete." if not commit else "Stamping complete.")
     return JSONResponse(out)

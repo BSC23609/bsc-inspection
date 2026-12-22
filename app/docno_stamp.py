@@ -21,6 +21,12 @@ only document number on the page is the new top-right block.
 
 Idempotent: a PDF that already carries a "BSCQMS-PRD-008/1" or "/2" block is
 left untouched, so a re-run never double-stamps.
+
+Coil Inward (line 'inw'), BSCQMS-QUA-001, dates in pdfgen.INWARD_REVS:
+  inw_a  "Coil Inward Inspection Report" (Mar-May)          -> REV 01, above the title
+  inw_b  "Mother Coil Inspection Report" + "Ref:" (Jun-Oct) -> REV 02, below the header rule
+  inw_c1 centred title, "Report #" / date on the right      -> REV 03, replaces those two lines
+  inw_c2 right-aligned title, "Report #" below (Oct-Dec)    -> REV 03, header redrawn as in pdfgen
 """
 import io
 import re
@@ -28,6 +34,7 @@ from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 from reportlab.lib.colors import Color, white, HexColor
 from reportlab.pdfbase.pdfmetrics import stringWidth
+from .pdfgen import INWARD_DOCNO, INWARD_REVS
 
 # fmt -> dict(docno, rev, dated, subcol=subtitle grey, is_old,
 #             top=block top-start topY, size, lead=leading, clear_ref=white out "Ref:")
@@ -50,6 +57,15 @@ _REV_RE = re.compile(r"REV\s*0\d")
 def classify(text: str, line: str) -> str:
     """Return the fmt key from the first-page text. line is 'ctl' or 'sh'."""
     t = (text or "").lower()
+    if line == "inw":
+        if "coil inward inspection report" in t:
+            return "inw_a"
+        if "mother coil inspection report" in t:
+            if re.search(r"ref:\s*\S", t):
+                return "inw_b"
+            if "report #" in t:
+                return "inw_c2" if "submitted:" in t else "inw_c1"
+        return "unknown"
     if "cut-to-length quality report" in t:
         return "ctl_c"
     if "cut-to-length inspection" in t:
@@ -65,7 +81,7 @@ def classify(text: str, line: str) -> str:
 
 def already_stamped(text: str) -> bool:
     t = (text or "")
-    return ("BSCQMS-PRD-008/1" in t) or ("BSCQMS-PRD-008/2" in t)
+    return (INWARD_DOCNO in t) or ("BSCQMS-PRD-008/1" in t) or ("BSCQMS-PRD-008/2" in t)
 
 
 def _first_page_text(reader: PdfReader) -> str:
@@ -223,8 +239,49 @@ def clean_current_meta_bytes(pdf_bytes: bytes, line: str):
         return None, "error", f"{type(e).__name__}: {str(e)[:160]}"
 
 
+def _stamp_inward(page, fmt):
+    """Draw the BSCQMS-QUA-001 block on one Coil Inward layout. False if the
+    header is not where it is expected (nothing is drawn then)."""
+    rev = {"inw_a": "REV 01", "inw_b": "REV 02"}.get(fmt, "REV 03")
+    dated = INWARD_REVS[rev]
+    if fmt == "inw_a":
+        _add_docblock(page, INWARD_DOCNO, rev, dated, top_start=13.0, size=7.6, leading=9.0)
+        return True
+    if fmt == "inw_b":
+        _add_docblock(page, INWARD_DOCNO, rev, dated, top_start=100.0, size=8.0, leading=11.0,
+                      right_margin=40.0)
+        return True
+    frags = _all_fragments(page)
+    rep = next((f for f in frags if f[0].startswith("Report #")), None)
+    title = next((f for f in frags if f[0].startswith("COIL INWARD INSPECTION")), None)
+    if not rep or not title:
+        return False
+    rows = [INWARD_DOCNO, rev, "DATED: " + dated]
+
+    def draw(c, W, H):
+        ty = title[2]                       # title baseline (from the bottom)
+        c.setFillColor(white)
+        if fmt == "inw_c1":                 # clear only "Report #" and the date under it
+            c.rect(W - 150, rep[2] - 16, 122, 28, stroke=0, fill=1)
+        else:                               # clear title + subtitle + "Report #", redraw centred
+            c.rect(190, rep[2] - 4, W - 190 - 30, ty + 13 - (rep[2] - 4), stroke=0, fill=1)
+            c.setFillColor(HexColor("#0069aa"))
+            c.setFont("Helvetica-Bold", 14)
+            c.drawCentredString(W / 2, ty - 4, "COIL INWARD INSPECTION")
+            c.setFillColor(HexColor("#6b7280"))
+            c.setFont("Helvetica", 8)
+            c.drawCentredString(W / 2, ty - 15, "Mother Coil Inspection Report")
+        c.setFillColor(HexColor("#005483"))
+        c.setFont("Helvetica-Bold", 9)
+        for i, t in enumerate(rows):
+            c.drawRightString(W - 40, ty + 2 - 11.5 * i, t)
+
+    _overlay(page, draw)
+    return True
+
+
 def stamp_bytes(pdf_bytes: bytes, line: str):
-    """Classify and stamp one report. line is 'ctl' or 'sh'.
+    """Classify and stamp one report. line is 'ctl', 'sh' or 'inw'.
     Returns (out_bytes_or_None, status, fmt):
       status 'done'    -> out_bytes is the stamped PDF
       status 'already' -> already carries a /N block, out_bytes None
@@ -237,15 +294,19 @@ def stamp_bytes(pdf_bytes: bytes, line: str):
         if already_stamped(text):
             return None, "already", classify(text, line)
         fmt = classify(text, line)
-        if fmt not in CFG:
+        if fmt not in CFG and not fmt.startswith("inw_"):
             return None, "unknown", fmt
-        cfg = CFG[fmt]
         page = reader.pages[0]
-        if cfg["is_old"]:
-            _remove_inline_docno(page, cfg["subcol"])
-        _add_docblock(page, cfg["docno"], cfg["rev"], cfg["dated"],
-                      top_start=cfg["top"], size=cfg["size"], leading=cfg["lead"],
-                      clear_ref=cfg["clear_ref"])
+        if fmt.startswith("inw_"):
+            if not _stamp_inward(page, fmt):
+                return None, "unknown", fmt
+        else:
+            cfg = CFG[fmt]
+            if cfg["is_old"]:
+                _remove_inline_docno(page, cfg["subcol"])
+            _add_docblock(page, cfg["docno"], cfg["rev"], cfg["dated"],
+                          top_start=cfg["top"], size=cfg["size"], leading=cfg["lead"],
+                          clear_ref=cfg["clear_ref"])
         writer = PdfWriter()
         for p in reader.pages:
             writer.add_page(p)

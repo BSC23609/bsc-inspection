@@ -1,4 +1,4 @@
-name: Doc-number stamp (CTL + Shearing)
+name: Doc-number stamp (CTL + Shearing + Inward)
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +7,7 @@ on:
         default: "0"
         required: true
       line:
-        description: "all | ctl | sh"
+        description: "all | ctl | sh | inw"
         default: "all"
         required: true
       op:
@@ -47,4 +47,4 @@ jobs:
           echo '```json' >> "$GITHUB_STEP_SUMMARY"
           echo "$final" | jq '.' >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "$final" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
-          echo "Legend: p=processed up=uploaded al=already un=unknown er=error | a=CTL-A b=CTL-B c=CTL-C so=SH-old sn=SH-new" >> "$GITHUB_STEP_SUMMARY"
+          echo "Legend: p=processed up=uploaded al=already un=unknown er=error | a=CTL-A b=CTL-B c=CTL-C so=SH-old sn=SH-new ia=Inward REV 01 ib=Inward REV 02 ic=Inward REV 03" >> "$GITHUB_STEP_SUMMARY"
