@@ -712,6 +712,27 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
 
     # --- legacy: records that live only in the Excel log ("PDF from log" rows) ---
     if (source or "").strip().lower() == "log":
+        import re as _re
+        gtoken = None
+        try:
+            gtoken = await graph.get_token()
+        except Exception as e:
+            print("[q-backfill-token]", e)
+
+        # Existing report PDFs already filed, keyed by (date-folder, coil).
+        existing = set()
+        if gtoken:
+            for f in await graph.list_files_deep(gtoken, f"{ONEDRIVE_BASE}/Quality/PDF", max_depth=2):
+                parts = (f.get("parent_path") or "").rstrip("/").split("/")
+                dfold = parts[-2] if len(parts) >= 2 else ""
+                coil = f["name"].split("_(")[0]
+                coil = _re.sub(r"_CTL_Inspection.*$", "", coil, flags=_re.I)
+                existing.add((dfold, odsync.legacy_safe(coil).lower()))
+
+        def _has_pdf(r):
+            return (odsync.date_folder(r.get("date")),
+                    odsync.legacy_safe(r.get("coil_number")).lower()) in existing
+
         legacy = await _read_quality_legacy(full=True)
         # skip log rows that already have a matching DB record (those got PDFs already)
         db_keys = {_qkey(dict(r)) for r in await db.fetch(
@@ -721,7 +742,9 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
                 if str(r.get(k) or "").strip().upper().startswith("TEST"):
                     return True
             return False
-        legacy = [r for r in legacy if _qkey(r) not in db_keys and not _is_test(r)]
+        # missing = no DB record, no existing PDF in OneDrive, not TEST
+        legacy = [r for r in legacy
+                  if _qkey(r) not in db_keys and not _has_pdf(r) and not _is_test(r)]
         total = len(legacy)
         if dry:
             from ..pdfgen import _ctl_docblock
@@ -732,11 +755,6 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
             return JSONResponse({"ok": True, "source": "log", "dry": True,
                                  "missing_total": total, "by_revision": rev})
         saved, paths = 0, []
-        gtoken = None
-        try:
-            gtoken = await graph.get_token()
-        except Exception as e:
-            print("[q-backfill-token]", e)
         for rec in legacy[skip:skip + limit]:
             ld = None
             try:

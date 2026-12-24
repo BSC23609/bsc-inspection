@@ -581,7 +581,7 @@ async def s_pdf_legacy(i: int = Query(...), emp: dict = Depends(require_employee
 @router.get("/admin/backfill-pdfs")
 async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(default=6),
                           skip: int = Query(default=0), source: str = Query(default="log"),
-                          dry: int = Query(default=0),
+                          dry: int = Query(default=0), cleanup: int = Query(default=0),
                           emp: Optional[dict] = Depends(current_employee)):
     """Generate a PDF for each SHEARING inspection that is only in the Excel log
     (no DB record) and file it into OneDrive/<base>/Shearing/PDF/<date>/. The
@@ -589,11 +589,34 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
     build_shearing_pdf. Rows with NO sheet readings are skipped — a shearing report
     needs actual measurements. Admin or ?token=AGENT_TOKEN. Paginate via next_url;
     ?dry=1 counts the missing set without writing anything."""
+    import re as _re
     await ensure_table()
     if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
         raise HTTPException(403, "Admins only")
     limit = max(1, min(int(limit or 6), 12))
     skip = max(0, int(skip or 0))
+    PDF_ROOT = f"{ONEDRIVE_BASE}/Shearing/PDF"
+    _L_RE = _re.compile(r"_L\d+\.pdf$", _re.I)
+
+    # --- cleanup mode: remove the _L<row> backfill PDFs this tool created ---
+    if cleanup:
+        gtoken = await graph.get_token()
+        files = await graph.list_files_deep(gtoken, PDF_ROOT, max_depth=1)
+        targets = [f for f in files if _L_RE.search(f["name"])]
+        if dry:
+            return JSONResponse({"ok": True, "cleanup": True, "dry": True,
+                                 "would_delete": len(targets)})
+        deleted = 0
+        for f in targets[skip:skip + 50]:
+            if await graph.delete_item(gtoken, f["id"]):
+                deleted += 1
+        remaining = max(0, len(targets) - deleted)
+        out = {"ok": True, "cleanup": True, "deleted_this_page": deleted,
+               "remaining": remaining}
+        if remaining:
+            out["next_url"] = (f"https://qms.bharatsteels.in/shearing/admin/backfill-pdfs"
+                               f"?token={token}&cleanup=1")
+        return JSONResponse(out)
 
     def _bk(batch, d):
         return (str(batch or "").strip().lower(), str(d or "")[:10])
@@ -604,13 +627,39 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
                 return True
         return False
 
+    def _batch_key_from_name(name: str) -> str:
+        s = name[:-4] if name.lower().endswith(".pdf") else name
+        s = _re.sub(r"_L\d+$", "", s)
+        s = _re.sub(r"_Shearing.*$", "", s, flags=_re.I)
+        s = _re.sub(r"_?\(?\d{2}-\d{2}-\d{4}\)?$", "", s)
+        return odsync.legacy_safe(s).lower()
+
+    gtoken = None
+    try:
+        gtoken = await graph.get_token()
+    except Exception as e:
+        print("[s-backfill-token]", e)
+
+    # Existing reports already filed in OneDrive, keyed by (date-folder, batch).
+    existing = set()
+    if gtoken:
+        for f in await graph.list_files_deep(gtoken, PDF_ROOT, max_depth=1):
+            if _L_RE.search(f["name"]):
+                continue  # ignore our own prior backfill files
+            dfold = (f.get("parent_path") or "").rstrip("/").rsplit("/", 1)[-1]
+            existing.add((dfold, _batch_key_from_name(f["name"])))
+
+    def _has_pdf(r):
+        return (odsync.date_folder(r.get("date")),
+                odsync.legacy_safe(r.get("batch_number")).lower()) in existing
+
     legacy = await _read_shearing_legacy(full=True)
     db_keys = {_bk(r["batch_number"], r["log_date"]) for r in await db.fetch(
         "SELECT batch_number, log_date FROM shearing_inspection")}
-    # only log rows with no DB record, with actual sheet readings, excluding TEST rows
+    # missing = no DB record, no existing PDF in OneDrive, has readings, not TEST
     legacy = [r for r in legacy
               if _bk(r.get("batch_number"), r.get("date")) not in db_keys
-              and r.get("measurements") and not _is_test(r)]
+              and not _has_pdf(r) and r.get("measurements") and not _is_test(r)]
     total = len(legacy)
 
     if dry:
@@ -622,18 +671,13 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
         return JSONResponse({"ok": True, "source": "log", "dry": True,
                              "missing_total": total, "by_revision": rev})
 
-    gtoken = None
-    try:
-        gtoken = await graph.get_token()
-    except Exception as e:
-        print("[s-backfill-token]", e)
     saved, paths = 0, []
     for rec in legacy[skip:skip + limit]:
         fn = _insp_filename(rec, None, rec.get("batch_number")) + f"_L{rec.get('_row')}"
         dfold = odsync.date_folder(rec.get("date"))
         try:
             await graph.upload_file(
-                gtoken, f"{ONEDRIVE_BASE}/Shearing/PDF/{dfold}/{fn}.pdf",
+                gtoken, f"{PDF_ROOT}/{dfold}/{fn}.pdf",
                 build_shearing_pdf(rec, f"L{rec.get('_row')}", MP_SPEC), "application/pdf")
             saved += 1
             paths.append(f"{dfold}/{fn}.pdf")
@@ -647,7 +691,7 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
     if remaining:
         out["next_url"] = f"{base}&skip={done_through}"
     else:
-        out["note"] = "All log-only shearing PDFs generated into Shearing/PDF/<date>."
+        out["note"] = "All missing shearing PDFs generated into Shearing/PDF/<date>."
     return JSONResponse(out)
 
 
