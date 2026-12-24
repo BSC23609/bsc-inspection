@@ -7,7 +7,7 @@ on:
         default: "both"
         required: true
       mode:
-        description: "dry (count only, writes nothing) | run (generate + file to OneDrive)"
+        description: "dry (count only) | run (generate + file) | cleanup (delete _L backfill files)"
         default: "dry"
         required: true
 jobs:
@@ -19,7 +19,19 @@ jobs:
         run: |
           run_mod () {
             mod="$1"
-            if [ "${{ inputs.mode }}" = "dry" ]; then
+            if [ "${{ inputs.mode }}" = "cleanup" ]; then
+              total=0
+              for i in $(seq 1 200); do
+                resp=$(curl -fsS --max-time 110 "https://qms.bharatsteels.in/$mod/admin/backfill-pdfs?token=BSC%40123&cleanup=1" || echo '{}')
+                del=$(echo "$resp" | jq -r '.deleted_this_page // 0' 2>/dev/null || echo 0)
+                rem=$(echo "$resp" | jq -r '.remaining // 0' 2>/dev/null || echo 0)
+                total=$((total + del))
+                echo "$mod cleanup: deleted=$del remaining=$rem (total $total)"
+                if [ "$rem" = "0" ] || [ "$del" = "0" ]; then break; fi
+                sleep 1
+              done
+              echo "## $mod (cleanup) — deleted $total" >> "$GITHUB_STEP_SUMMARY"
+            elif [ "${{ inputs.mode }}" = "dry" ]; then
               resp=$(curl -fsS --max-time 110 "https://qms.bharatsteels.in/$mod/admin/backfill-pdfs?token=BSC%40123&source=log&dry=1" || echo '{}')
               echo "$mod dry: $resp"
               echo "## $mod (dry-run count)" >> "$GITHUB_STEP_SUMMARY"
