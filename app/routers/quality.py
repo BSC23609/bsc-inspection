@@ -716,7 +716,12 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
         # skip log rows that already have a matching DB record (those got PDFs already)
         db_keys = {_qkey(dict(r)) for r in await db.fetch(
             "SELECT coil_number, batch_number, log_date FROM quality_inspection")}
-        legacy = [r for r in legacy if _qkey(r) not in db_keys]
+        def _is_test(r):
+            for k in ("customer_name", "batch_number", "coil_number"):
+                if str(r.get(k) or "").strip().upper().startswith("TEST"):
+                    return True
+            return False
+        legacy = [r for r in legacy if _qkey(r) not in db_keys and not _is_test(r)]
         total = len(legacy)
         if dry:
             from ..pdfgen import _ctl_docblock

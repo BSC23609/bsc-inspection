@@ -598,12 +598,19 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
     def _bk(batch, d):
         return (str(batch or "").strip().lower(), str(d or "")[:10])
 
+    def _is_test(r):
+        for k in ("customer_name", "batch_number"):
+            if str(r.get(k) or "").strip().upper().startswith("TEST"):
+                return True
+        return False
+
     legacy = await _read_shearing_legacy(full=True)
     db_keys = {_bk(r["batch_number"], r["log_date"]) for r in await db.fetch(
         "SELECT batch_number, log_date FROM shearing_inspection")}
-    # only log rows with no DB record AND with actual sheet readings
+    # only log rows with no DB record, with actual sheet readings, excluding TEST rows
     legacy = [r for r in legacy
-              if _bk(r.get("batch_number"), r.get("date")) not in db_keys and r.get("measurements")]
+              if _bk(r.get("batch_number"), r.get("date")) not in db_keys
+              and r.get("measurements") and not _is_test(r)]
     total = len(legacy)
 
     if dry:
