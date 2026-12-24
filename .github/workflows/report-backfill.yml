@@ -19,7 +19,22 @@ jobs:
         run: |
           run_mod () {
             mod="$1"
-            if [ "${{ inputs.mode }}" = "cleanup" ]; then
+            if [ "${{ inputs.mode }}" = "index" ]; then
+              base="https://qms.bharatsteels.in/$mod/admin/backfill-pdfs?token=BSC%40123&source=log&index=1&limit=8"
+              skip=0; deld=0; idx=0
+              for i in $(seq 1 2000); do
+                resp=$(curl -fsS --max-time 110 "$base&skip=$skip" || echo '{}')
+                dd=$(echo "$resp" | jq -r '.deleted_L_this_page // 0' 2>/dev/null || echo 0)
+                ix=$(echo "$resp" | jq -r '.indexed_this_page // 0' 2>/dev/null || echo 0)
+                rem=$(echo "$resp" | jq -r '.remaining // 0' 2>/dev/null || echo 0)
+                nextskip=$(echo "$resp" | jq -r '.folders_done // 0' 2>/dev/null || echo 0)
+                deld=$((deld + dd)); idx=$((idx + ix))
+                echo "$mod index: folders_done=$nextskip deletedL=$dd indexed=$ix remaining=$rem"
+                if [ "$rem" = "0" ] || [ "$nextskip" = "0" ] || [ "$nextskip" = "$skip" ]; then break; fi
+                skip=$nextskip; sleep 1
+              done
+              echo "## $mod (index) — deleted _L $deld, indexed $idx" >> "$GITHUB_STEP_SUMMARY"
+            elif [ "${{ inputs.mode }}" = "cleanup" ]; then
               total=0
               for i in $(seq 1 200); do
                 resp=$(curl -fsS --max-time 110 "https://qms.bharatsteels.in/$mod/admin/backfill-pdfs?token=BSC%40123&cleanup=1" || echo '{}')

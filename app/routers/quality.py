@@ -383,6 +383,7 @@ async def _read_quality_legacy(full=False):
             rec = (_qlog_payload(r, hmap) if full else _qlog_record(r, hmap))
             if full:
                 rec["_row"] = i
+                rec["file_name"] = xlsxlog.cell(r, hmap, "File Name")
                 out.append(rec)
             elif rec["coil_number"] or rec["batch_number"]:
                 rec["_row"] = i
@@ -660,6 +661,7 @@ async def q_backfill_log(token: str = Query(default=""), limit: int = Query(defa
 async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(default=6),
                           skip: int = Query(default=0), coil: str = Query(default=""),
                           source: str = Query(default="db"), dry: int = Query(default=0),
+                          index: int = Query(default=0),
                           emp: dict = Depends(current_employee)):
     """Generate and save a uniquely-named PDF per CTL inspection into
     OneDrive/<base>/Quality/PDF/<machine>/. Admin or ?token=AGENT_TOKEN.
@@ -710,41 +712,72 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
     limit = max(1, min(int(limit or 6), 12))
     skip = max(0, int(skip or 0))
 
-    # --- legacy: records that live only in the Excel log ("PDF from log" rows) ---
+    # --- legacy: generate reports for CTL inspections that live in the Excel log ---
     if (source or "").strip().lower() == "log":
         import re as _re
-        gtoken = None
-        try:
-            gtoken = await graph.get_token()
-        except Exception as e:
-            print("[q-backfill-token]", e)
+        _L_RE = _re.compile(r"_L\d+\.pdf$", _re.I)
+        PDF_ROOT = f"{ONEDRIVE_BASE}/Quality/PDF"
+        gtoken = await graph.get_token()
 
-        # Existing report PDFs already filed, keyed by (date-folder, coil).
-        existing = set()
-        if gtoken:
-            for f in await graph.list_files_deep(gtoken, f"{ONEDRIVE_BASE}/Quality/PDF", max_depth=2):
-                parts = (f.get("parent_path") or "").rstrip("/").split("/")
-                dfold = parts[-2] if len(parts) >= 2 else ""
-                coil = f["name"].split("_(")[0]
-                coil = _re.sub(r"_CTL_Inspection.*$", "", coil, flags=_re.I)
-                existing.add((dfold, odsync.legacy_safe(coil).lower()))
+        # --- index mode: per date folder, delete photo-less _L backfill files and
+        #     record the remaining real reports into quality_pdf_index (paged) ---
+        if index:
+            await db.execute("CREATE TABLE IF NOT EXISTS quality_pdf_index "
+                             "(dfold text, coil text, PRIMARY KEY (dfold, coil))")
+            if skip == 0:
+                await db.execute("TRUNCATE quality_pdf_index")
+            dates = sorted(c["name"] for c in await graph.list_children(gtoken, PDF_ROOT)
+                           if c.get("is_folder"))
+            deleted = indexed = 0
+            for dname in dates[skip:skip + limit]:
+                for mc in await graph.list_children(gtoken, f"{PDF_ROOT}/{dname}"):
+                    files = ([mc] if not mc.get("is_folder")
+                             else await graph.list_children(gtoken, f"{PDF_ROOT}/{dname}/{mc['name']}"))
+                    for f in files:
+                        if f.get("is_folder"):
+                            continue
+                        if _L_RE.search(f["name"]):
+                            if await graph.delete_item(gtoken, f["id"]):
+                                deleted += 1
+                            continue
+                        coil = _re.sub(r"_CTL_Inspection.*$", "",
+                                       f["name"].split("_(")[0], flags=_re.I)
+                        await db.execute(
+                            "INSERT INTO quality_pdf_index(dfold,coil) VALUES($1,$2) "
+                            "ON CONFLICT DO NOTHING", dname, odsync.legacy_safe(coil).lower())
+                        indexed += 1
+            done_through = min(skip + limit, len(dates))
+            remaining = max(0, len(dates) - done_through)
+            out = {"ok": True, "index": True, "folders_total": len(dates),
+                   "folders_done": done_through, "deleted_L_this_page": deleted,
+                   "indexed_this_page": indexed, "remaining": remaining}
+            if remaining:
+                out["next_url"] = (f"https://qms.bharatsteels.in/quality/admin/backfill-pdfs"
+                                   f"?token={token}&source=log&index=1&limit={limit}&skip={done_through}")
+            else:
+                out["note"] = "Index built. Call source=log (no index) to generate missing-only."
+            return JSONResponse(out)
 
-        def _has_pdf(r):
-            return (odsync.date_folder(r.get("date")),
-                    odsync.legacy_safe(r.get("coil_number")).lower()) in existing
-
-        legacy = await _read_quality_legacy(full=True)
-        # skip log rows that already have a matching DB record (those got PDFs already)
+        # --- generate missing-only, using the cached index + DB records ---
+        idx = {(r["dfold"], r["coil"]) for r in
+               await db.fetch("SELECT dfold, coil FROM quality_pdf_index")}
         db_keys = {_qkey(dict(r)) for r in await db.fetch(
             "SELECT coil_number, batch_number, log_date FROM quality_inspection")}
+
         def _is_test(r):
             for k in ("customer_name", "batch_number", "coil_number"):
                 if str(r.get(k) or "").strip().upper().startswith("TEST"):
                     return True
             return False
-        # missing = no DB record, no existing PDF in OneDrive, not TEST
+
+        def _has_pdf(r):
+            return (odsync.date_folder(r.get("date")),
+                    odsync.legacy_safe(r.get("coil_number")).lower()) in idx
+
+        legacy = await _read_quality_legacy(full=True)
         legacy = [r for r in legacy
-                  if _qkey(r) not in db_keys and not _has_pdf(r) and not _is_test(r)]
+                  if (r.get("coil_number") or r.get("batch_number"))
+                  and not _is_test(r) and _qkey(r) not in db_keys and not _has_pdf(r)]
         total = len(legacy)
         if dry:
             from ..pdfgen import _ctl_docblock
@@ -753,7 +786,9 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
                 lbl = _ctl_docblock(r).split("<br/>")[1]
                 rev[lbl] = rev.get(lbl, 0) + 1
             return JSONResponse({"ok": True, "source": "log", "dry": True,
-                                 "missing_total": total, "by_revision": rev})
+                                 "index_size": len(idx), "missing_total": total,
+                                 "by_revision": rev})
+
         saved, paths = 0, []
         for rec in legacy[skip:skip + limit]:
             ld = None
@@ -761,11 +796,24 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
                 ld = date.fromisoformat(str(rec.get("date"))[:10]) if rec.get("date") else None
             except ValueError:
                 ld = None
-            s = {"coil_number": rec.get("coil_number") or "", "batch_number": rec.get("batch_number") or "",
-                 "machine_name": rec.get("machine_name") or "", "log_date": ld}
-            p = await _save_quality_pdf(rec, f"L{rec.get('_row')}", s, gtoken)
-            if p:
-                saved += 1; paths.append(p)
+            fn = (rec.get("file_name") or "").strip()
+            if fn.lower().endswith(".pdf"):
+                fn = fn[:-4]
+            if not fn:
+                coil = _safe(rec.get("coil_number") or rec.get("batch_number") or "coil")
+                dts = ld.strftime("%d-%m-%Y") if ld else "nodate"
+                fn = f"{coil}_({dts})_CTL_Inspection"
+            mc = _re.sub(r"[^A-Za-z0-9-]", "", _re.sub(r"\s+", "",
+                         str(rec.get("machine_name") or ""))) or "CTL"
+            dfold = odsync.date_folder(ld)
+            try:
+                pdf = build_quality_pdf(rec, f"L{rec.get('_row')}", MP_SPEC)
+                await graph.upload_file(gtoken, f"{PDF_ROOT}/{dfold}/{mc}/{fn}.pdf",
+                                        pdf, "application/pdf")
+                saved += 1
+                paths.append(f"{dfold}/{mc}/{fn}.pdf")
+            except Exception as e:
+                print("[q-regen]", rec.get("coil_number"), e)
         done_through = min(skip + limit, total)
         remaining = max(0, total - done_through)
         base = f"https://qms.bharatsteels.in/quality/admin/backfill-pdfs?token={token}&source=log&limit={limit}"
@@ -774,7 +822,7 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
         if remaining:
             out["next_url"] = f"{base}&skip={done_through}"
         else:
-            out["note"] = "All log-only inspection PDFs generated into Quality/PDF/<machine>."
+            out["note"] = "All missing CTL reports generated into Quality/PDF/<date>/<machine>."
         return JSONResponse(out)
 
     rows = await db.fetch(
