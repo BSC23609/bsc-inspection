@@ -1,0 +1,50 @@
+name: CTL/Shearing report backfill (log-only, revision by date)
+on:
+  workflow_dispatch:
+    inputs:
+      module:
+        description: "quality | shearing | both"
+        default: "both"
+        required: true
+      mode:
+        description: "dry (count only, writes nothing) | run (generate + file to OneDrive)"
+        default: "dry"
+        required: true
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Backfill log-only inspection PDFs
+        run: |
+          run_mod () {
+            mod="$1"
+            if [ "${{ inputs.mode }}" = "dry" ]; then
+              resp=$(curl -fsS --max-time 110 "https://qms.bharatsteels.in/$mod/admin/backfill-pdfs?token=BSC%40123&source=log&dry=1" || echo '{}')
+              echo "$mod dry: $resp"
+              echo "## $mod (dry-run count)" >> "$GITHUB_STEP_SUMMARY"
+              echo '```json' >> "$GITHUB_STEP_SUMMARY"
+              echo "$resp" | jq '.' >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "$resp" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+            else
+              base="https://qms.bharatsteels.in/$mod/admin/backfill-pdfs?token=BSC%40123&source=log&limit=6"
+              skip=0; total=0
+              for i in $(seq 1 2000); do
+                resp=$(curl -fsS --max-time 110 "$base&skip=$skip" || echo '{}')
+                saved=$(echo "$resp" | jq -r '.saved_this_page // 0' 2>/dev/null || echo 0)
+                rem=$(echo "$resp" | jq -r '.remaining // 0' 2>/dev/null || echo 0)
+                nextskip=$(echo "$resp" | jq -r '.done_through // 0' 2>/dev/null || echo 0)
+                total=$((total + saved))
+                echo "$mod page skip=$skip saved=$saved remaining=$rem (total $total)"
+                if [ "$rem" = "0" ] || [ "$nextskip" = "0" ] || [ "$nextskip" = "$skip" ]; then break; fi
+                skip=$nextskip; sleep 1
+              done
+              echo "$mod run done. Total saved: $total"
+              echo "## $mod (run) — saved $total" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          case "${{ inputs.module }}" in
+            quality) run_mod quality ;;
+            shearing) run_mod shearing ;;
+            *) run_mod quality; run_mod shearing ;;
+          esac
