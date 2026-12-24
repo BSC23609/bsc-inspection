@@ -16,7 +16,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel
 
 from .. import db, graph, xlsxlog, odsync
-from ..auth import require_employee
+from ..auth import require_employee, current_employee
 from ..config import ONEDRIVE_BASE
 from ..pdfgen import build_shearing_pdf
 
@@ -576,6 +576,72 @@ async def s_pdf_legacy(i: int = Query(...), emp: dict = Depends(require_employee
     return Response(pdf, media_type="application/pdf",
                     headers={"Content-Disposition": f'inline; filename="Shearing_{b}.pdf"',
                              "Cache-Control": "no-store"})
+
+
+@router.get("/admin/backfill-pdfs")
+async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(default=6),
+                          skip: int = Query(default=0), source: str = Query(default="log"),
+                          dry: int = Query(default=0),
+                          emp: Optional[dict] = Depends(current_employee)):
+    """Generate a PDF for each SHEARING inspection that is only in the Excel log
+    (no DB record) and file it into OneDrive/<base>/Shearing/PDF/<date>/. The
+    doc-control revision (008/2 REV 01 / 02) is set by inspection date inside
+    build_shearing_pdf. Rows with NO sheet readings are skipped — a shearing report
+    needs actual measurements. Admin or ?token=AGENT_TOKEN. Paginate via next_url;
+    ?dry=1 counts the missing set without writing anything."""
+    await ensure_table()
+    if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+        raise HTTPException(403, "Admins only")
+    limit = max(1, min(int(limit or 6), 12))
+    skip = max(0, int(skip or 0))
+
+    def _bk(batch, d):
+        return (str(batch or "").strip().lower(), str(d or "")[:10])
+
+    legacy = await _read_shearing_legacy(full=True)
+    db_keys = {_bk(r["batch_number"], r["log_date"]) for r in await db.fetch(
+        "SELECT batch_number, log_date FROM shearing_inspection")}
+    # only log rows with no DB record AND with actual sheet readings
+    legacy = [r for r in legacy
+              if _bk(r.get("batch_number"), r.get("date")) not in db_keys and r.get("measurements")]
+    total = len(legacy)
+
+    if dry:
+        from ..pdfgen import _shear_docblock
+        rev = {}
+        for r in legacy:
+            lbl = _shear_docblock(r).split("<br/>")[1]
+            rev[lbl] = rev.get(lbl, 0) + 1
+        return JSONResponse({"ok": True, "source": "log", "dry": True,
+                             "missing_total": total, "by_revision": rev})
+
+    gtoken = None
+    try:
+        gtoken = await graph.get_token()
+    except Exception as e:
+        print("[s-backfill-token]", e)
+    saved, paths = 0, []
+    for rec in legacy[skip:skip + limit]:
+        fn = _insp_filename(rec, None, rec.get("batch_number")) + f"_L{rec.get('_row')}"
+        dfold = odsync.date_folder(rec.get("date"))
+        try:
+            await graph.upload_file(
+                gtoken, f"{ONEDRIVE_BASE}/Shearing/PDF/{dfold}/{fn}.pdf",
+                build_shearing_pdf(rec, f"L{rec.get('_row')}", MP_SPEC), "application/pdf")
+            saved += 1
+            paths.append(f"{dfold}/{fn}.pdf")
+        except Exception as e:
+            print("[s-backfill]", rec.get("batch_number"), e)
+    done_through = min(skip + limit, total)
+    remaining = max(0, total - done_through)
+    base = f"https://qms.bharatsteels.in/shearing/admin/backfill-pdfs?token={token}&source=log&limit={limit}"
+    out = {"ok": True, "source": "log", "records_total": total, "saved_this_page": saved,
+           "done_through": done_through, "remaining": remaining, "files": paths}
+    if remaining:
+        out["next_url"] = f"{base}&skip={done_through}"
+    else:
+        out["note"] = "All log-only shearing PDFs generated into Shearing/PDF/<date>."
+    return JSONResponse(out)
 
 
 @router.get("/fix-filenames")

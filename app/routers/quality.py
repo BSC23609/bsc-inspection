@@ -395,9 +395,10 @@ async def _read_quality_legacy(full=False):
 
 
 def _qkey(r):
+    d = r.get("log_date") or r.get("date")
     return (str(r.get("coil_number") or "").strip().lower(),
             str(r.get("batch_number") or "").strip().lower(),
-            str(r.get("log_date") or "")[:10])
+            str(d or "")[:10])
 
 
 @router.get("/list")
@@ -658,7 +659,7 @@ async def q_backfill_log(token: str = Query(default=""), limit: int = Query(defa
 @router.get("/admin/backfill-pdfs")
 async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(default=6),
                           skip: int = Query(default=0), coil: str = Query(default=""),
-                          source: str = Query(default="db"),
+                          source: str = Query(default="db"), dry: int = Query(default=0),
                           emp: dict = Depends(current_employee)):
     """Generate and save a uniquely-named PDF per CTL inspection into
     OneDrive/<base>/Quality/PDF/<machine>/. Admin or ?token=AGENT_TOKEN.
@@ -717,6 +718,14 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
             "SELECT coil_number, batch_number, log_date FROM quality_inspection")}
         legacy = [r for r in legacy if _qkey(r) not in db_keys]
         total = len(legacy)
+        if dry:
+            from ..pdfgen import _ctl_docblock
+            rev = {}
+            for r in legacy:
+                lbl = _ctl_docblock(r).split("<br/>")[1]
+                rev[lbl] = rev.get(lbl, 0) + 1
+            return JSONResponse({"ok": True, "source": "log", "dry": True,
+                                 "missing_total": total, "by_revision": rev})
         saved, paths = 0, []
         gtoken = None
         try:

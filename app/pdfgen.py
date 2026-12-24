@@ -21,6 +21,54 @@ _LOGO = os.path.join(_BASE, "static", "bsc-logo.png")
 _WIL_MARK = os.path.join(_BASE, "static", "wil-mark.png")   # Wheels India emblem (no text)
 _BSC_MARK = os.path.join(_BASE, "static", "bsc-mark.png")   # bsc emblem (no text)
 
+import datetime as _dt
+
+
+def _insp_date(d):
+    """Best-effort inspection date (datetime.date) from a payload dict, for picking
+    the document revision that was in force when the inspection was done."""
+    if not isinstance(d, dict):
+        return None
+    for k in ("date", "log_date", "inspection_date"):
+        v = d.get(k)
+        if not v:
+            continue
+        if isinstance(v, _dt.datetime):
+            return v.date()
+        if isinstance(v, _dt.date):
+            return v
+        s = str(v).strip()[:10]
+        for fmt in ("%Y-%m-%d", "%d-%m-%Y"):
+            try:
+                return _dt.datetime.strptime(s, fmt).date()
+            except ValueError:
+                pass
+    return None
+
+
+# CTL (BSCQMS-PRD-008/1) and Shearing (BSCQMS-PRD-008/2) revision changeovers.
+_CTL_CHANGE_B = _dt.date(2026, 5, 30)    # Format A (REV 01) -> Format B (REV 02)
+_CTL_CHANGE_C = _dt.date(2026, 10, 12)   # Format B (REV 02) -> Format C (REV 03)
+_SHEAR_CHANGE = _dt.date(2026, 10, 12)   # old (REV 01) -> new (REV 02)
+
+
+def _ctl_docblock(d) -> str:
+    """Top-right doc-control block for a CTL report, revision by inspection date."""
+    dt = _insp_date(d)
+    if dt is None or dt >= _CTL_CHANGE_C:
+        return "BSCQMS-PRD-008/1<br/>REV 03<br/>DATED: 12-10-2026"
+    if dt >= _CTL_CHANGE_B:
+        return "BSCQMS-PRD-008/1<br/>REV 02<br/>DATED: 30-05-2026"
+    return "BSCQMS-PRD-008/1<br/>REV 01<br/>DATED: 16-03-2026"
+
+
+def _shear_docblock(d) -> str:
+    """Top-right doc-control block for a Shearing report, revision by inspection date."""
+    dt = _insp_date(d)
+    if dt is None or dt >= _SHEAR_CHANGE:
+        return "BSCQMS-PRD-008/2<br/>REV 02<br/>DATED: 12-10-2026"
+    return "BSCQMS-PRD-008/2<br/>REV 01<br/>DATED: 03-06-2026"
+
 
 def _num(v):
     try:
@@ -421,9 +469,8 @@ def build_quality_pdf(d: dict, rec_id, mp_spec) -> bytes:
             logo = ""
     title_block = [Paragraph("CTL QUALITY INSPECTION", st["title"]),
                    Paragraph("Cut-to-Length Quality Report", st["sub"])]
-    # Document-control block (top-right): BSCQMS-PRD-008/1 REV 03, effective 12-10-2026.
-    meta = Paragraph(
-        "BSCQMS-PRD-008/1<br/>REV 03<br/>DATED: 12-10-2026", st["meta"])
+    # Document-control block (top-right): BSCQMS-PRD-008/1, revision by inspection date.
+    meta = Paragraph(_ctl_docblock(d), st["meta"])
     head = Table([[logo, title_block, meta]], colWidths=[125, None, 125])
     head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "LEFT"),
                               ("LINEBELOW", (0, 0), (-1, 0), 1.1, BRAND), ("BOTTOMPADDING", (0, 0), (-1, 0), 8)]))
@@ -581,9 +628,8 @@ def build_shearing_pdf(d: dict, rec_id, mp_spec) -> bytes:
             logo = ""
     title_block = [Paragraph("SHEARING QUALITY INSPECTION", st["title"]),
                    Paragraph("Shearing Line Quality Report", st["sub"])]
-    # Document-control block (top-right): BSCQMS-PRD-008/2 REV 02, effective 12-10-2026.
-    meta = Paragraph(
-        "BSCQMS-PRD-008/2<br/>REV 02<br/>DATED: 12-10-2026", st["meta"])
+    # Document-control block (top-right): BSCQMS-PRD-008/2, revision by inspection date.
+    meta = Paragraph(_shear_docblock(d), st["meta"])
     head = Table([[logo, title_block, meta]], colWidths=[125, None, 125])
     head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "LEFT"),
                               ("LINEBELOW", (0, 0), (-1, 0), 1.1, BRAND), ("BOTTOMPADDING", (0, 0), (-1, 0), 8)]))
