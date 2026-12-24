@@ -135,13 +135,35 @@ async def list_children(token: str, path: str) -> list[dict]:
     """List the immediate children of a folder path. Returns [{id,name,is_folder}].
     Empty list on any failure (e.g. the folder doesn't exist)."""
     url = (f"{_GRAPH}/users/{USER_ID}/drive/root:/{quote(path)}:/children"
-           f"?$select=id,name,folder,file&$top=999")
+           f"?$select=id,name,folder,file,size,lastModifiedDateTime&$top=999")
     async with httpx.AsyncClient(timeout=30) as c:
         r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
     if r.status_code != 200:
         return []
-    return [{"id": it.get("id"), "name": it.get("name"), "is_folder": ("folder" in it)}
+    return [{"id": it.get("id"), "name": it.get("name"), "is_folder": ("folder" in it),
+             "size": it.get("size") or 0, "modified": it.get("lastModifiedDateTime") or ""}
             for it in (r.json().get("value") or [])]
+
+
+async def list_versions(token: str, item_id: str) -> list[dict]:
+    """Version history of a drive item, newest first. Returns [{id,size,modified}]."""
+    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/versions"
+           f"?$select=id,size,lastModifiedDateTime")
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
+    if r.status_code != 200:
+        return []
+    return [{"id": v.get("id"), "size": v.get("size") or 0,
+             "modified": v.get("lastModifiedDateTime") or ""}
+            for v in (r.json().get("value") or [])]
+
+
+async def restore_version(token: str, item_id: str, version_id: str) -> bool:
+    """Restore a previous version of a drive item. Returns True on success."""
+    url = f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/versions/{version_id}/restoreVersion"
+    async with httpx.AsyncClient(timeout=40) as c:
+        r = await c.post(url, headers={"Authorization": f"Bearer {token}"})
+    return r.status_code in (200, 204)
 
 
 async def list_files_deep(token: str, path: str, max_depth: int = 1) -> list[dict]:

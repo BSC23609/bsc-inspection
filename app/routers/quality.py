@@ -661,7 +661,7 @@ async def q_backfill_log(token: str = Query(default=""), limit: int = Query(defa
 async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(default=6),
                           skip: int = Query(default=0), coil: str = Query(default=""),
                           source: str = Query(default="db"), dry: int = Query(default=0),
-                          index: int = Query(default=0),
+                          index: int = Query(default=0), restore: int = Query(default=0),
                           emp: dict = Depends(current_employee)):
     """Generate and save a uniquely-named PDF per CTL inspection into
     OneDrive/<base>/Quality/PDF/<machine>/. Admin or ?token=AGENT_TOKEN.
@@ -711,6 +711,44 @@ async def q_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
 
     limit = max(1, min(int(limit or 6), 12))
     skip = max(0, int(skip or 0))
+
+    # --- restore: undo an overwrite by restoring each file's larger prior version ---
+    if restore:
+        if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+            raise HTTPException(403, "Admins only")
+        PDF_ROOT = f"{ONEDRIVE_BASE}/Quality/PDF"
+        gtoken = await graph.get_token()
+        dates = sorted(c["name"] for c in await graph.list_children(gtoken, PDF_ROOT)
+                       if c.get("is_folder"))
+        limit = max(1, min(int(limit or 4), 8)); skip = max(0, int(skip or 0))
+        restored = checked = 0
+        for dname in dates[skip:skip + limit]:
+            for mc in await graph.list_children(gtoken, f"{PDF_ROOT}/{dname}"):
+                files = ([mc] if not mc.get("is_folder")
+                         else await graph.list_children(gtoken, f"{PDF_ROOT}/{dname}/{mc['name']}"))
+                for f in files:
+                    if f.get("is_folder"):
+                        continue
+                    cur = f.get("size") or 0
+                    if cur >= 200000:            # large files are intact originals
+                        continue
+                    checked += 1
+                    vers = await graph.list_versions(gtoken, f["id"])
+                    bigger = [v for v in vers if (v.get("size") or 0) > cur + 2000]
+                    if not bigger:
+                        continue
+                    bigger.sort(key=lambda v: v.get("size") or 0, reverse=True)
+                    if await graph.restore_version(gtoken, f["id"], bigger[0]["id"]):
+                        restored += 1
+        done_through = min(skip + limit, len(dates))
+        remaining = max(0, len(dates) - done_through)
+        out = {"ok": True, "restore": True, "folders_total": len(dates),
+               "folders_done": done_through, "checked_this_page": checked,
+               "restored_this_page": restored, "remaining": remaining}
+        if remaining:
+            out["next_url"] = (f"https://qms.bharatsteels.in/quality/admin/backfill-pdfs"
+                               f"?token={token}&restore=1&limit={limit}&skip={done_through}")
+        return JSONResponse(out)
 
     # --- legacy: generate reports for CTL inspections that live in the Excel log ---
     if (source or "").strip().lower() == "log":
