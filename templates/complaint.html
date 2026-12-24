@@ -185,6 +185,7 @@
     <button type="button" class="pill" data-q="sales" onclick="qcTab('sales')">Pending Sales <b id="tc_sales">0</b></button>
     <button type="button" class="pill" data-q="done" onclick="qcTab('done')">Resolved / Closed <b id="tc_done">0</b></button>
     <button type="button" class="pill" data-q="all" onclick="qcTab('all')">All <b id="tc_all">0</b></button>
+    <a class="pill" href="/complaint/export.xlsx" style="margin-left:auto;text-decoration:none;display:inline-flex;align-items:center;gap:6px" title="Download the complete complaint log (all entered details) as Excel">⬇ Download Excel</a>
   </div>
   <input id="qc_search" oninput="qcRender()" placeholder="Search complaint / customer / grade / batch / vendor…" style="width:100%;padding:9px 12px;border:1px solid var(--line-2);border-radius:9px;font-size:13px;margin-bottom:12px">
   <div class="dgrid-wrap" id="qc_rows"><div class="empty">Loading…</div></div>

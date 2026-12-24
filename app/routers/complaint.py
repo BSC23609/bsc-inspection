@@ -374,6 +374,106 @@ async def qc_list(emp: dict = Depends(require_employee)):
     return JSONResponse(jsonable_encoder(out), headers={"Cache-Control": "no-store"})
 
 
+@router.get("/export.xlsx")
+async def qc_export(emp: dict = Depends(require_employee)):
+    """Download the full complaint log as an Excel file — every complaint with all
+    the fields entered in the report (table columns plus any extra payload fields)."""
+    import io
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    await ensure_table()
+    rows = await db.fetch("SELECT * FROM quality_complaints ORDER BY created_at DESC")
+
+    base_cols = [
+        ("complaint_no", "Complaint No"), ("qc_date", "Date"), ("source", "Source"),
+        ("filed_by", "Filed By"), ("customer_name", "Customer"), ("customer_email", "Customer Email"),
+        ("grade", "Grade"), ("dimensions", "Dimensions"), ("batch_number", "Batch No"),
+        ("tc_number", "TC No"), ("invoice_no", "Invoice No"), ("invoice_date", "Invoice Date"),
+        ("quantity", "Quantity"), ("mill", "Mill"), ("vendor_name", "Vendor"),
+        ("vendor_email", "Vendor Email"), ("defect_description", "Defect Description"),
+        ("status", "Status"), ("decision", "Decision"), ("handler", "Handler"),
+        ("sales_reviewer", "Sales Reviewer"), ("resolution", "Resolution"),
+        ("customer_message", "Customer Message"), ("created_by", "Created By"),
+        ("created_at", "Created At"), ("updated_at", "Updated At"),
+    ]
+    base_keyset = {k for k, _ in base_cols}
+
+    recs, pkeys, seen = [], [], set()
+    for r in rows:
+        d = dict(r)
+        p = d.get("payload")
+        if isinstance(p, str):
+            try:
+                p = json.loads(p)
+            except Exception:
+                p = {}
+        d["_payload"] = p if isinstance(p, dict) else {}
+        for k, v in d["_payload"].items():
+            if (k not in seen and k not in base_keyset
+                    and isinstance(v, (str, int, float, bool, type(None)))):
+                seen.add(k)
+                pkeys.append(k)
+        recs.append(d)
+
+    headers = [h for _, h in base_cols] + [k.replace("_", " ").title() for k in pkeys]
+    keys = [k for k, _ in base_cols] + pkeys
+    wide = {"defect_description", "resolution", "customer_message"}
+
+    def val(d, k):
+        v = d.get(k) if k in base_keyset else d["_payload"].get(k)
+        if v is None:
+            return ""
+        if isinstance(v, (dict, list)):
+            return json.dumps(v, ensure_ascii=False)
+        if hasattr(v, "isoformat"):
+            try:
+                return v.astimezone(IST).strftime("%Y-%m-%d %H:%M") if hasattr(v, "hour") else str(v)[:10]
+            except Exception:
+                return str(v)[:19]
+        return str(v)
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Complaints Log"
+    thin = Side(style="thin", color="BFBFBF")
+    bd = Border(left=thin, right=thin, top=thin, bottom=thin)
+    ncol = max(1, len(headers))
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=ncol)
+    t = ws.cell(1, 1, f"QUALITY COMPLAINTS LOG  —  {datetime.now(IST).strftime('%d-%m-%Y %H:%M')}")
+    t.font = Font(bold=True, size=13, color="FFFFFF")
+    t.fill = PatternFill("solid", fgColor="1F3864")
+    t.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 24
+    for j, h in enumerate(headers, 1):
+        c = ws.cell(2, j, h)
+        c.font = Font(bold=True, size=10)
+        c.fill = PatternFill("solid", fgColor="D9E1F2")
+        c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        c.border = bd
+    ws.row_dimensions[2].height = 28
+    rr = 2
+    for d in recs:
+        rr += 1
+        for j, k in enumerate(keys, 1):
+            c = ws.cell(rr, j, val(d, k))
+            c.border = bd
+            c.font = Font(size=9)
+            c.alignment = Alignment(vertical="top", wrap_text=(k in wide))
+    for j, k in enumerate(keys, 1):
+        ws.column_dimensions[get_column_letter(j)].width = 40 if k in wide else 16
+    ws.freeze_panes = "A3"
+    ws.auto_filter.ref = f"A2:{get_column_letter(ncol)}2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    fn = f"Complaints_Log_{datetime.now(IST).strftime('%Y-%m-%d')}.xlsx"
+    return Response(
+        buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fn}"', "Cache-Control": "no-store"})
+
+
 @router.get("/record")
 async def qc_record(complaint_no: str = Query(...), emp: dict = Depends(require_employee)):
     await ensure_table()
