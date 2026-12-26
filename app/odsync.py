@@ -128,20 +128,27 @@ def date_folder(when) -> str:
     return "undated"
 
 
+_MON = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
 def month_folder(when) -> str:
-    """YYYY-MM (IST) — the month-wise OneDrive sub-folder each report is filed under,
-    sitting one level above the date folder. 'undated' when no date can be read."""
+    """'<Mon>-<YYYY>' (IST), e.g. 'Dec-2026' — the month-wise OneDrive sub-folder each
+    report is filed under, sitting one level above the date folder. 'undated' when no
+    date can be read."""
     d = date_folder(when)
-    return d if d == "undated" else d[:7]
+    if d == "undated":
+        return "undated"
+    return f"{_MON[int(d[5:7])]}-{d[:4]}"
 
 
 def month_date(when) -> str:
-    """'<YYYY-MM>/<YYYY-MM-DD>' (IST) — month folder then date folder, the two-level
-    path every report PDF is filed under. Returns 'undated' (single folder) when no
-    date can be read. Deterministic naming, so OneDrive reuses the same month/date
-    folders instead of ever creating duplicates."""
+    """'<Mon-YYYY>/<YYYY-MM-DD>' (IST), e.g. 'Dec-2026/2026-12-26' — month folder then
+    date folder, the two-level path every report PDF is filed under. Returns 'undated'
+    (single folder) when no date can be read. Deterministic naming, so OneDrive reuses
+    the same month/date folders instead of ever creating duplicates."""
     d = date_folder(when)
-    return d if d == "undated" else f"{d[:7]}/{d}"
+    return d if d == "undated" else f"{month_folder(when)}/{d}"
 
 
 def legacy_file_name(batch, when, suffix: str) -> str:

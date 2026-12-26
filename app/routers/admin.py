@@ -453,6 +453,7 @@ async def users_maint_toggle(body: MaintToggleIn, emp: dict = Depends(require_em
 @router.get("/migrate-month-folders")
 async def migrate_month_folders(root: str = Query(...), dry: int = Query(default=1),
                                 limit: int = Query(default=30),
+                                rename_months: int = Query(default=0),
                                 token: str = Query(default=""),
                                 emp: Optional[dict] = Depends(current_employee)):
     """One-shot, idempotent migration: move each existing date folder (YYYY-MM-DD)
@@ -468,10 +469,46 @@ async def migrate_month_folders(root: str = Query(...), dry: int = Query(default
     if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
         raise HTTPException(403, "forbidden")
     import re as _re, collections
+    from .. import odsync
     base = f"{ONEDRIVE_BASE}/{root.strip('/')}"
     gt = await graph.get_token()
     date_re = _re.compile(r"^\d{4}-\d{2}-\d{2}$")
     children = await graph.list_children(gt, base)
+
+    # --- rename_months mode: rename each 'YYYY-MM' month folder to 'Mon-YYYY' ---
+    if rename_months:
+        iso_re = _re.compile(r"^\d{4}-\d{2}$")
+        isos = sorted((c for c in children if c.get("is_folder") and iso_re.match(c.get("name", ""))),
+                      key=lambda c: c["name"])
+        if dry:
+            return JSONResponse({"ok": True, "dry": True, "rename_months": True, "root": root,
+                                 "iso_month_folders": [c["name"] for c in isos],
+                                 "would_rename_to": [odsync.month_folder(f"{c['name']}-01") for c in isos]})
+        renamed = merged = failed = 0
+        errors = []
+        for c in isos[:max(1, limit)]:
+            new = odsync.month_folder(f"{c['name']}-01")           # 'Jan-2026'
+            if await graph.rename_item(gt, c["id"], new):
+                renamed += 1
+                continue
+            # collision: a 'Mon-YYYY' folder already exists — merge date folders into it
+            tgt = await graph.get_item_id(gt, f"{base}/{new}")
+            if not tgt:
+                failed += 1; errors.append(f"{c['name']}: rename failed (no merge target)"); continue
+            allok = True
+            for s in await graph.list_children(gt, f"{base}/{c['name']}"):
+                if not await graph.move_item(gt, s["id"], tgt):
+                    allok = False
+            if allok:
+                await graph.delete_item(gt, c["id"]); merged += 1
+            else:
+                failed += 1; errors.append(f"{c['name']}: partial merge, old folder kept")
+        remaining = max(0, len(isos) - renamed - merged)
+        return JSONResponse({"ok": not errors, "rename_months": True, "root": root,
+                             "iso_month_folders": len(isos), "renamed_this_page": renamed,
+                             "merged_this_page": merged, "failed_this_page": failed,
+                             "remaining": remaining, "errors": errors[:10]})
+
     dates = sorted((c for c in children if c.get("is_folder") and date_re.match(c.get("name", ""))),
                    key=lambda c: c["name"])
     if dry:

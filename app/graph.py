@@ -192,6 +192,16 @@ async def move_item(token: str, item_id: str, target_parent_id: str) -> bool:
     return r.status_code < 300
 
 
+async def rename_item(token: str, item_id: str, new_name: str) -> bool:
+    """Rename a drive item (file or folder) in place. Fails if a sibling already has
+    the new name (409) — the caller then merges instead."""
+    url = f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.patch(url, headers=headers, json={"name": new_name})
+    return r.status_code < 300
+
+
 async def set_file_dates(token: str, item_id: str, modified_iso: str,
                          created_iso: str | None = None) -> bool:
     """Set a drive item's createdDateTime / lastModifiedDateTime (fileSystemInfo).
