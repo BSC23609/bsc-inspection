@@ -96,12 +96,16 @@ CATEGORIES = ["Hydraulic", "Mechanical", "Electrical"]
 _ensured = False
 # Bump this string whenever the ensure_tables() DDL changes, so one request after a
 # deploy re-applies the schema and every later request skips it (big per-request speedup).
-SCHEMA_VER = "2026-11-13b"   # bump when adding/altering a table so ensure_tables re-runs the DDL
+SCHEMA_VER = "2026-12-26a"   # bump when adding/altering a table so ensure_tables re-runs the DDL
 MAINT_BUILD = "2026-11-05-v75-restore-open-option"   # bump on each deploy to confirm Vercel updated
 ASSIGN_SEED_KEY = "assign_seed_v1"   # one-time load of per-checkpoint user assignments
 NEW_MACHINES_SEED_KEY = "new_machines_seed_v1"   # one-time load of the 5 SHED-B machines (015,017,018,019,020)
 FULL_RESEED_KEY = "full_reseed_from_xlsx_v1"   # one-time: rebuild ALL machines from the Oct-2026 checklist workbook
 NEW_MACHINE_CODES = ["M/C-015", "M/C-017", "M/C-018", "M/C-019", "M/C-020"]
+# Codes with no physical machine — never assign PM / checklists, never file to OneDrive.
+# Embossing is listed twice (M/C-014 register+checklists, M/C-013 in the Annual plan).
+DISABLED_CODES = ("M/C-013", "M/C-014")
+DISABLE_EMBOSSING_KEY = "disable_embossing_v1"   # one-time: deactivate the above
 
 # Equipment master list (MASTER LIST OF EQUIPMENTS, Rev 0, 01-Jun-2024).
 # Seeded once into maint_assets when the table is empty. Edit/add assets in the
@@ -138,7 +142,7 @@ SEED_ASSETS = [
     ("M/C-018", "IRON WORKER MACHINE", "Iron Worker", "SHED B", "", "", "Capacity: 25MM"),
     ("M/C-019", "TRANSFER TROLLEY", "Transfer Trolley", "SHED A", "", "INHOUSE", "Capacity: 32 TON"),
     ("M/C-020", "SEMI GANDRY CRANE", "Gantry Crane", "SHED B", "AMSAK CRANES PVT LTD", "AMSAK", "Capacity: 3 TON"),
-    ("M/C-014", "EMBOSSING M/C (CTL-1)", "Embossing", "A SHED", "", "", ""),
+    # M/C-014 EMBOSSING removed — no physical machine (see DISABLED_CODES)
 ]
 
 # Per-machine checklists (Daily + Quarterly) from the machine checklist master.
@@ -478,23 +482,7 @@ SEED_CHECKLISTS = [
         ("Clean the junction box,terminals and earth links,ensuring firm terminations", "radio", "Cleaning Done, Cleaning Not Done"),
         ("Conduct functional test on load cell cables and check for polarity", "radio", "OK, Not OK"),
     ]),
-    ("M/C-014", "Daily", [
-        ("Keep the Machine Clean and Neat", "radio", "Cleaning Done, Cleaning Not Done"),
-        ("Check the Inverter fuction", "radio", "OK, Not OK"),
-        ("Check the Encoder Coupling Condition", "radio", "OK, Not OK"),
-        ("Ensure Nozzle cleaning", "radio", "Cleaning Done, Cleaning Not Done"),
-    ]),
-    ("M/C-014", "Quarterly", [
-        ("Inspect and lubricateall moving parts including gears,bearings,cams and linkages", "radio", "Done, Not Done"),
-        ("Check the embossing rollers/cylnders for wear, scratches or misalignment", "radio", "OK,Not OK"),
-        ("Verify pressure settings and adjust for uniform embossing depth", "radio", "Done, Not Done"),
-        ("Tighten bolts and fasteners on structuraland dynamic parts", "radio", "Tightness OK, Tightness Not OK"),
-        ("Inspect electrical wiring and connections", "radio", "Done, Not Done"),
-        ("Test emergency stop and safety interlocks for responsiveness and complaince", "radio", "Done, Not Done"),
-        ("Check hydraulic and pneumatics lines for leaks or wear", "radio", "OK,Not OK"),
-        ("Check pressure levels and inspect valves and actuators", "radio", "OK,Not OK"),
-        ("Inspect dies for damage or wear (Replace if necessary)", "radio", "Done, Not Done"),
-    ]),
+    # M/C-014 EMBOSSING Daily/Quarterly checklists removed — no physical machine (DISABLED_CODES)
     ("M/C-015", "Daily", [
         ("Check hydraulic oil level.", "radio", "OK, Not OK"),
         ("Check hydraulic oil leakage from cylinders, hoses and fittings.", "radio", "OK, Not OK"),
@@ -809,6 +797,20 @@ async def ensure_tables():
     await _ensure_new_machine_quarterly()
     # link each Quarterly PM plan to its machine's Quarterly checklist (idempotent)
     await _ensure_quarterly_links()
+    # one-time: disable machines with no physical equipment (Embossing M/C-013 / M/C-014)
+    try:
+        if not await db.fetchval("SELECT mval FROM maint_meta WHERE mkey=$1", DISABLE_EMBOSSING_KEY):
+            for _code in DISABLED_CODES:
+                _aid = await db.fetchval("SELECT id FROM maint_assets WHERE lower(code)=lower($1)", _code)
+                if _aid:
+                    await db.execute("UPDATE maint_schedules SET active=false WHERE asset_id=$1", _aid)
+                    await db.execute("UPDATE maint_assets SET active=false WHERE id=$1", _aid)
+            await db.execute(
+                "INSERT INTO maint_meta (mkey,mval) VALUES ($1,'1') ON CONFLICT (mkey) DO NOTHING",
+                DISABLE_EMBOSSING_KEY)
+            print("[maint] disabled Embossing codes:", DISABLED_CODES)
+    except Exception as e:
+        print("[maint] disable embossing skipped:", e)
     # stamp the schema version so later requests take the fast path above
     try:
         await db.execute(
@@ -850,7 +852,7 @@ SCHEDULE_PLAN = {
     'M/C-010': (17, 2, 'WEIGHING M/C 100 TON', 'NEAR C SHED'),
     'M/C-011': (18, 3, 'WEIGHING M/C 100 TON', 'NEAR C SHED'),
     'M/C-012': (12, 3, 'TMT COIL STRAIGHTENING CUM BENDING', 'SHED C'),
-    'M/C-013': (21, 3, 'EMBOSSING M/C', 'CTL-1'),
+    # M/C-013 EMBOSSING removed — no physical machine (DISABLED_CODES)
     'M/C-015': (30, 1, 'SHEARING MACHINE', 'SHED B'),
     'M/C-017': (3, 2, 'LEVELLER MACHINE', 'SHED B'),
     'M/C-018': (30, 3, 'IRON WORKER MACHINE', 'SHED B'),
@@ -921,7 +923,11 @@ async def _ensure_daily_plans():
     try:
         rows = await db.fetch(
             "SELECT c.id AS cid, c.asset_id AS aid FROM maint_checklists c "
-            "WHERE lower(COALESCE(c.name,'')) LIKE '%daily%'")
+            "JOIN maint_assets a ON a.id=c.asset_id "
+            "WHERE lower(COALESCE(c.name,'')) LIKE '%daily%' "
+            "AND COALESCE(a.active,true)=true "
+            "AND lower(a.code) <> ALL($1::text[])",
+            [c.lower() for c in DISABLED_CODES])
         for r in rows:
             aid, cid = r["aid"], r["cid"]
             if not aid:
