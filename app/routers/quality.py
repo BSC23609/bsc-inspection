@@ -249,7 +249,7 @@ async def _save_quality_pdf(data: dict, rec_id, s: dict, token=None, strict=Fals
         dt = ld.strftime("%d-%m-%Y") if ld else "nodate"
         mc = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", str(s.get("machine_name") or ""))) or "CTL"
         fname = f"{coil}_({dt})_CTL_Inspection_{rec_id}.pdf"
-        dfold = odsync.date_folder(ld)
+        dfold = odsync.month_date(ld)
         path = f"{ONEDRIVE_BASE}/Quality/PDF/{dfold}/{mc}/{fname}"
         await graph.upload_file(token, path, pdf, "application/pdf")
         print("[quality-pdf] saved:", path)

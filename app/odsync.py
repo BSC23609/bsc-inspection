@@ -128,6 +128,22 @@ def date_folder(when) -> str:
     return "undated"
 
 
+def month_folder(when) -> str:
+    """YYYY-MM (IST) — the month-wise OneDrive sub-folder each report is filed under,
+    sitting one level above the date folder. 'undated' when no date can be read."""
+    d = date_folder(when)
+    return d if d == "undated" else d[:7]
+
+
+def month_date(when) -> str:
+    """'<YYYY-MM>/<YYYY-MM-DD>' (IST) — month folder then date folder, the two-level
+    path every report PDF is filed under. Returns 'undated' (single folder) when no
+    date can be read. Deterministic naming, so OneDrive reuses the same month/date
+    folders instead of ever creating duplicates."""
+    d = date_folder(when)
+    return d if d == "undated" else f"{d[:7]}/{d}"
+
+
 def legacy_file_name(batch, when, suffix: str) -> str:
     """Same name the Node app used: <batch>_(dd-mm-yyyy)_<suffix>."""
     return f"{legacy_safe(batch)}_({ist_date_str(when)})_{suffix}"

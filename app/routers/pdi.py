@@ -304,7 +304,7 @@ async def od_sync(rno: str, dedupe: bool = False, pdf: bool = True) -> dict:
            "wil_meta": odsync.as_obj(d.get("wil_meta"), {}) or {},
            "created_at": ca.astimezone(IST).strftime("%d-%b-%Y %H:%M") if ca else ""}
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in rno)
-    dfold = odsync.date_folder(d.get("report_date") or ca)
+    dfold = odsync.month_date(d.get("report_date") or ca)
     token = await st.run("OneDrive sign-in", graph.get_token())
     if token:
         if rep["wheels_india"]:

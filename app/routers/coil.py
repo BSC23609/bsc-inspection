@@ -388,7 +388,7 @@ async def coil_relabel_inward(token: str = Query(default=""),
     if new_weight.strip():
         changes.append((cell(8), "Coil Weight", rec.get("coil_weight"), new_weight.strip(), new_weight.strip()))
 
-    _dfold = odsync.date_folder(rec.get("log_date") or old_ref)
+    _dfold = odsync.month_date(rec.get("log_date") or old_ref)
     out = {"matched_row": row_idx, "sheet_row": sheet_row, "old_ref": old_ref, "new_ref": new_ref,
            "changes": [{"cell": c, "field": f, "old": str(o), "new": str(n)} for c, f, o, n, _ in changes],
            "pdf": f"{ONEDRIVE_BASE}/Inward/PDF/{_dfold}/{new_ref}.pdf", "dry_run": is_dry}
@@ -524,7 +524,7 @@ async def od_sync(rec_id: int, excel: bool = True, dedupe: bool = False, pdf: bo
     if not token:
         return await odsync.record(st)
 
-    _dfold = odsync.date_folder(r.get("log_date") or r.get("created_at"))
+    _dfold = odsync.month_date(r.get("log_date") or r.get("created_at"))
 
     async def _pdf():
         ci, si = await _coil_imgs(token, r)
@@ -717,8 +717,10 @@ async def coil_update(body: CoilIn, emp: dict = Depends(require_employee)):
     if old_fn and new_fn != old_fn:
         try:
             gtoken = await graph.get_token()
-            _odf = odsync.date_folder(old_fn)  # old_fn embeds (dd-mm-yyyy); folder unchanged by rename
-            oid = (await graph.get_item_id(gtoken, f"{ONEDRIVE_BASE}/Inward/PDF/{_odf}/{old_fn}.pdf")
+            _mdf = odsync.month_date(old_fn)   # new month/date layout
+            _odf = odsync.date_folder(old_fn)   # legacy date-only layout; folder unchanged by rename
+            oid = (await graph.get_item_id(gtoken, f"{ONEDRIVE_BASE}/Inward/PDF/{_mdf}/{old_fn}.pdf")
+                   or await graph.get_item_id(gtoken, f"{ONEDRIVE_BASE}/Inward/PDF/{_odf}/{old_fn}.pdf")
                    or await graph.get_item_id(gtoken, f"{ONEDRIVE_BASE}/Inward/PDF/{old_fn}.pdf"))
             if oid:
                 await graph.delete_item(gtoken, oid)

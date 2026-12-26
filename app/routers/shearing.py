@@ -318,7 +318,7 @@ async def od_sync(rec_id: int, photos: list = None, excel: bool = True, dedupe: 
             if paths:
                 data["photo_paths"] = have + paths
         if pdf:
-            _dfold = odsync.date_folder(r.get("log_date") or data.get("date") or r.get("created_at"))
+            _dfold = odsync.month_date(r.get("log_date") or data.get("date") or r.get("created_at"))
             await st.run("PDF report", graph.upload_file(
                 token, f"{ONEDRIVE_BASE}/Shearing/PDF/{_dfold}/{fn}.pdf",
                 build_shearing_pdf(data, rec_id, MP_SPEC), "application/pdf"))
@@ -601,7 +601,7 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
     # --- cleanup mode: remove the _L<row> backfill PDFs this tool created ---
     if cleanup:
         gtoken = await graph.get_token()
-        files = await graph.list_files_deep(gtoken, PDF_ROOT, max_depth=1)
+        files = await graph.list_files_deep(gtoken, PDF_ROOT, max_depth=2)
         targets = [f for f in files if _L_RE.search(f["name"])]
         if dry:
             return JSONResponse({"ok": True, "cleanup": True, "dry": True,
@@ -643,7 +643,7 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
     # Existing reports already filed in OneDrive, keyed by (date-folder, batch).
     existing = set()
     if gtoken:
-        for f in await graph.list_files_deep(gtoken, PDF_ROOT, max_depth=1):
+        for f in await graph.list_files_deep(gtoken, PDF_ROOT, max_depth=2):
             if _L_RE.search(f["name"]):
                 continue  # ignore our own prior backfill files
             dfold = (f.get("parent_path") or "").rstrip("/").rsplit("/", 1)[-1]
@@ -712,7 +712,7 @@ async def s_fix_filenames(token: str = Query(...), apply: int = Query(0),
         "FROM shearing_inspection ORDER BY id DESC LIMIT $1", limit)
     tok = await graph.get_token()
     # Index existing PDFs by name so we can find item ids to delete old copies.
-    children = await graph.list_files_deep(tok, f"{ONEDRIVE_BASE}/Shearing/PDF") if tok else []
+    children = await graph.list_files_deep(tok, f"{ONEDRIVE_BASE}/Shearing/PDF", max_depth=2) if tok else []
     by_name = {c["name"]: c["id"] for c in children}
 
     # Pass 1 — assign a UNIQUE final name to every record. If the same batch was
@@ -758,7 +758,7 @@ async def s_fix_filenames(token: str = Query(...), apply: int = Query(0),
         try:
             # Regenerate the PDF from THIS record and upload under its unique name into
             # its date-wise folder, then remove the stale copy (only if unused now).
-            _df = odsync.date_folder(rec.get("insp_date") or rec["data"].get("date"))
+            _df = odsync.month_date(rec.get("insp_date") or rec["data"].get("date"))
             await graph.upload_file(
                 tok, f"{ONEDRIVE_BASE}/Shearing/PDF/{_df}/{correct}.pdf",
                 build_shearing_pdf(rec["data"], rec["id"], MP_SPEC), "application/pdf")
@@ -793,7 +793,7 @@ async def s_fix_dates(token: str = Query(...), apply: int = Query(0),
         "SELECT id, payload, file_name, created_at, batch_number, log_date "
         "FROM shearing_inspection ORDER BY id DESC LIMIT $1", limit)
     tok = await graph.get_token()
-    children = await graph.list_files_deep(tok, f"{ONEDRIVE_BASE}/Shearing/PDF") if tok else []
+    children = await graph.list_files_deep(tok, f"{ONEDRIVE_BASE}/Shearing/PDF", max_depth=2) if tok else []
     by_name = {c["name"]: c["id"] for c in children}
     planned, changed, errors = [], [], []
     for row in rows:
@@ -913,7 +913,7 @@ async def s_dedupe(token: str = Query(...), apply: int = Query(0), limit: int = 
     tok = await graph.get_token()
     by_name = {}
     if tok:
-        for c in await graph.list_files_deep(tok, f"{ONEDRIVE_BASE}/Shearing/PDF"):
+        for c in await graph.list_files_deep(tok, f"{ONEDRIVE_BASE}/Shearing/PDF", max_depth=2):
             by_name[c["name"]] = c["id"]
     for d in to_delete:
         try:
