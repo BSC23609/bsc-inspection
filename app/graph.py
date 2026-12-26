@@ -192,6 +192,18 @@ async def move_item(token: str, item_id: str, target_parent_id: str) -> bool:
     return r.status_code < 300
 
 
+async def list_children_by_id(token: str, item_id: str) -> list[dict]:
+    """List immediate children of a folder by its item id. Returns [{id,name,is_folder}]."""
+    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/children"
+           f"?$select=id,name,folder,file&$top=999")
+    async with httpx.AsyncClient(timeout=30) as c:
+        r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
+    if r.status_code != 200:
+        return []
+    return [{"id": it.get("id"), "name": it.get("name"), "is_folder": ("folder" in it)}
+            for it in (r.json().get("value") or [])]
+
+
 async def rename_item(token: str, item_id: str, new_name: str) -> bool:
     """Rename a drive item (file or folder) in place. Fails if a sibling already has
     the new name (409) — the caller then merges instead."""

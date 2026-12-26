@@ -450,6 +450,22 @@ async def users_maint_toggle(body: MaintToggleIn, emp: dict = Depends(require_em
     return {"ok": True}
 
 
+async def _merge_tree(gt, src_id, dst_id) -> bool:
+    """Move everything under src (folder id) into dst (folder id). On a same-named
+    sub-folder collision, recurse into the matching folder and merge its contents too;
+    a file that collides by name is left in src (never overwritten). Returns True when
+    src is left empty (safe to delete)."""
+    for ch in await graph.list_children_by_id(gt, src_id):
+        if await graph.move_item(gt, ch["id"], dst_id):
+            continue
+        match = next((d for d in await graph.list_children_by_id(gt, dst_id)
+                      if d["name"] == ch["name"]), None)
+        if match and ch.get("is_folder") and match.get("is_folder"):
+            if await _merge_tree(gt, ch["id"], match["id"]):
+                await graph.delete_item(gt, ch["id"])
+    return not await graph.list_children_by_id(gt, src_id)
+
+
 @router.get("/migrate-month-folders")
 async def migrate_month_folders(root: str = Query(...), dry: int = Query(default=1),
                                 limit: int = Query(default=30),
@@ -495,11 +511,7 @@ async def migrate_month_folders(root: str = Query(...), dry: int = Query(default
             tgt = await graph.get_item_id(gt, f"{base}/{new}")
             if not tgt:
                 failed += 1; errors.append(f"{c['name']}: rename failed (no merge target)"); continue
-            allok = True
-            for s in await graph.list_children(gt, f"{base}/{c['name']}"):
-                if not await graph.move_item(gt, s["id"], tgt):
-                    allok = False
-            if allok:
+            if await _merge_tree(gt, c["id"], tgt):
                 await graph.delete_item(gt, c["id"]); merged += 1
             else:
                 failed += 1; errors.append(f"{c['name']}: partial merge, old folder kept")
@@ -540,11 +552,7 @@ async def migrate_month_folders(root: str = Query(...), dry: int = Query(default
         tgt = await graph.get_item_id(gt, f"{mon_path}/{c['name']}")
         if not tgt:
             failed += 1; errors.append(f"{c['name']}: move failed (no merge target)"); continue
-        allok = True
-        for s in await graph.list_children(gt, f"{base}/{c['name']}"):
-            if not await graph.move_item(gt, s["id"], tgt):
-                allok = False
-        if allok:
+        if await _merge_tree(gt, c["id"], tgt):
             await graph.delete_item(gt, c["id"]); merged += 1
         else:
             failed += 1; errors.append(f"{c['name']}: partial merge, old folder kept")
