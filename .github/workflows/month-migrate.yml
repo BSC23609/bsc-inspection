@@ -1,0 +1,49 @@
+name: Month-folder migration (move date folders under a month folder)
+on:
+  workflow_dispatch:
+    inputs:
+      root:
+        description: "Category root under BSC Inspections (e.g. Inward/PDF, Quality/PDF, Shearing/PDF, Pre-Delivery, 'WIL PRE-DELIVERY INSPECTION REPORT FOLDER')"
+        required: true
+      mode:
+        description: "dry (count only) | run (move)"
+        default: "dry"
+        required: true
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Migrate date folders into month folders
+        run: |
+          ENDPOINT="https://qms.bharatsteels.in/admin/migrate-month-folders"
+          if [ "${{ inputs.mode }}" = "dry" ]; then
+            resp=$(curl -fsS --max-time 110 -G "$ENDPOINT" \
+                     --data-urlencode "token=BSC@123" \
+                     --data-urlencode "root=${{ inputs.root }}" \
+                     --data-urlencode "dry=1" || echo '{}')
+            echo "$resp"
+            echo "## DRY ${{ inputs.root }}" >> "$GITHUB_STEP_SUMMARY"
+            echo '```json' >> "$GITHUB_STEP_SUMMARY"; echo "$resp" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          total_moved=0; total_merged=0; total_failed=0
+          for i in $(seq 1 500); do
+            resp=$(curl -fsS --max-time 110 -G "$ENDPOINT" \
+                     --data-urlencode "token=BSC@123" \
+                     --data-urlencode "root=${{ inputs.root }}" \
+                     --data-urlencode "dry=0" \
+                     --data-urlencode "limit=30" || echo '{}')
+            mv=$(echo "$resp" | jq -r '.moved_this_page // 0'   2>/dev/null || echo 0)
+            mg=$(echo "$resp" | jq -r '.merged_this_page // 0'  2>/dev/null || echo 0)
+            fl=$(echo "$resp" | jq -r '.failed_this_page // 0'  2>/dev/null || echo 0)
+            rem=$(echo "$resp" | jq -r '.remaining // 0'        2>/dev/null || echo 0)
+            total_moved=$((total_moved+mv)); total_merged=$((total_merged+mg)); total_failed=$((total_failed+fl))
+            echo "page $i: moved=$mv merged=$mg failed=$fl remaining=$rem"
+            echo "$resp" | jq -r '.errors[]? | "  err: "+.' 2>/dev/null || true
+            # stop when nothing left, or a page made no progress (avoid infinite loop)
+            if [ "$rem" = "0" ]; then break; fi
+            if [ "$mv" = "0" ] && [ "$mg" = "0" ]; then echo "no progress; stopping"; break; fi
+            sleep 1
+          done
+          echo "## RUN ${{ inputs.root }} — moved $total_moved, merged $total_merged, failed $total_failed" >> "$GITHUB_STEP_SUMMARY"

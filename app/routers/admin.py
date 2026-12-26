@@ -450,6 +450,75 @@ async def users_maint_toggle(body: MaintToggleIn, emp: dict = Depends(require_em
     return {"ok": True}
 
 
+@router.get("/migrate-month-folders")
+async def migrate_month_folders(root: str = Query(...), dry: int = Query(default=1),
+                                limit: int = Query(default=30),
+                                token: str = Query(default=""),
+                                emp: Optional[dict] = Depends(current_employee)):
+    """One-shot, idempotent migration: move each existing date folder (YYYY-MM-DD)
+    directly under <root> into a month folder (YYYY-MM), giving the new layout
+    <root>/<YYYY-MM>/<YYYY-MM-DD>/...  Only date-named folders are touched; files and
+    any other folders are left exactly as they are. If a same-named date folder already
+    exists under the month (a report filed by the new code since deploy), the two are
+    merged (children moved in, the empty old one removed) so nothing is duplicated.
+    Paged WITHOUT skip: each call re-lists and handles the first `limit` un-migrated
+    date folders, so a driver just calls repeatedly until remaining == 0. Admin session
+    or ?token=AGENT_TOKEN.  Example roots: Inward/PDF, Quality/PDF, Shearing/PDF,
+    Pre-Delivery, 'WIL PRE-DELIVERY INSPECTION REPORT FOLDER'."""
+    if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+        raise HTTPException(403, "forbidden")
+    import re as _re, collections
+    base = f"{ONEDRIVE_BASE}/{root.strip('/')}"
+    gt = await graph.get_token()
+    date_re = _re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    children = await graph.list_children(gt, base)
+    dates = sorted((c for c in children if c.get("is_folder") and date_re.match(c.get("name", ""))),
+                   key=lambda c: c["name"])
+    if dry:
+        mm = collections.Counter(c["name"][:7] for c in dates)
+        return JSONResponse({"ok": True, "dry": True, "root": root,
+                             "date_folders_at_root": len(dates),
+                             "months": dict(sorted(mm.items())),
+                             "note": "call with dry=0 to move; re-call until remaining==0"})
+
+    moved = merged = failed = 0
+    errors = []
+    mid_cache = {}
+    for c in dates[:max(1, limit)]:
+        mon = c["name"][:7]
+        mon_path = f"{base}/{mon}"
+        mid = mid_cache.get(mon)
+        if mid is None:
+            mid = await graph.get_item_id(gt, mon_path)
+            if not mid:
+                await graph.create_folder(gt, base, mon)
+                mid = await graph.get_item_id(gt, mon_path)
+            mid_cache[mon] = mid
+        if not mid:
+            failed += 1; errors.append(f"{c['name']}: could not create/find month {mon}"); continue
+        if await graph.move_item(gt, c["id"], mid):
+            moved += 1
+            continue
+        # collision: a <date> folder already exists under <month> — merge the children in
+        tgt = await graph.get_item_id(gt, f"{mon_path}/{c['name']}")
+        if not tgt:
+            failed += 1; errors.append(f"{c['name']}: move failed (no merge target)"); continue
+        allok = True
+        for s in await graph.list_children(gt, f"{base}/{c['name']}"):
+            if not await graph.move_item(gt, s["id"], tgt):
+                allok = False
+        if allok:
+            await graph.delete_item(gt, c["id"]); merged += 1
+        else:
+            failed += 1; errors.append(f"{c['name']}: partial merge, old folder kept")
+    remaining = max(0, len(dates) - moved - merged)
+    return JSONResponse({"ok": not errors, "root": root,
+                         "date_folders_at_root": len(dates),
+                         "moved_this_page": moved, "merged_this_page": merged,
+                         "failed_this_page": failed, "remaining": remaining,
+                         "errors": errors[:10]})
+
+
 @router.post("/users/operator-toggle")
 async def users_operator_toggle(body: OperatorToggleIn, emp: dict = Depends(require_employee)):
     """Mark / unmark an employee as an Operator (does the Daily & Quarterly PM checklists)."""
