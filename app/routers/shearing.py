@@ -674,7 +674,7 @@ async def s_backfill_pdfs(token: str = Query(default=""), limit: int = Query(def
     saved, paths = 0, []
     for rec in legacy[skip:skip + limit]:
         fn = _insp_filename(rec, None, rec.get("batch_number")) + f"_L{rec.get('_row')}"
-        dfold = odsync.date_folder(rec.get("date"))
+        dfold = odsync.month_date(rec.get("date"))   # Mon-YYYY/YYYY-MM-DD (matches current folder layout)
         try:
             await graph.upload_file(
                 gtoken, f"{PDF_ROOT}/{dfold}/{fn}.pdf",
