@@ -1,0 +1,30 @@
+name: Sort logs by Date (on demand)
+
+# Reorders the 4 OneDrive inspection logs (Inward, Quality, Shearing, Pre-Delivery)
+# by their Date column — oldest at the top, newest at the bottom. Values-only reorder:
+# it never adds/removes rows or columns and never touches the live submit flow.
+# Run by hand only (no schedule). Use dry=1 first to preview without writing.
+on:
+  workflow_dispatch:
+    inputs:
+      cat:
+        description: "all | comma list of inward,quality,shearing,pdi"
+        default: "all"
+      dry:
+        description: "1 = preview only (no write)"
+        default: "0"
+
+jobs:
+  sort-logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Sort logs by Date
+        run: |
+          resp=$(curl -fsS --max-time 300 -G "https://qms.bharatsteels.in/admin/sort-logs" \
+                   --data-urlencode "token=BSC@123" \
+                   --data-urlencode "cat=${{ inputs.cat || 'all' }}" \
+                   --data-urlencode "dry=${{ inputs.dry || '0' }}" || echo '{}')
+          echo "$resp"
+          echo '## Log sort' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"; echo "$resp" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"

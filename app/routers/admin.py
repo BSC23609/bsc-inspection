@@ -76,6 +76,30 @@ async def graph_health(token: str = Query(default=""), alert: int = Query(defaul
                         content={"ok": False, "checked_at": checked, "error": detail, "identity": ident})
 
 
+@router.get("/sort-logs")
+async def sort_logs(token: str = Query(default=""), cat: str = Query(default="all"),
+                    dry: int = Query(default=0),
+                    emp: Optional[dict] = Depends(current_employee)):
+    """Reorder the OneDrive inspection logs by their Date column (ascending, newest at
+    the bottom). Admin session or ?token=AGENT_TOKEN. cat = all | inward,quality,
+    shearing,pdi (comma-separated). ?dry=1 reports what would change without writing.
+    Values-only reorder: never adds/removes/blanks rows or columns, never changes the
+    header, formats or the live submit flow. Driven nightly by a GitHub Action."""
+    if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+        raise HTTPException(403, "Admins only")
+    from .. import logsort
+    if cat in ("", "all"):
+        cats = ["inward", "quality", "shearing", "pdi"]
+    else:
+        cats = [c.strip().lower() for c in cat.split(",") if c.strip()]
+    gtoken = await graph.get_token()
+    results = await logsort.sort_logs(gtoken, ONEDRIVE_BASE, cats, dry=bool(dry))
+    ok = all(r.get("ok") for r in results)
+    changed = sum(1 for r in results if r.get("changed"))
+    return JSONResponse({"ok": ok, "dry": bool(dry), "changed": changed, "results": results},
+                        status_code=200 if ok else 207)
+
+
 @router.get("/mail-test")
 async def mail_test(token: str = Query(default=""), to: str = Query(default=""),
                     emp: Optional[dict] = Depends(current_employee)):
