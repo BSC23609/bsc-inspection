@@ -180,6 +180,16 @@
 
 <div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('bars',17) }}</span>Complaint workflow<span class="sub" id="qc_cnt"></span></div>
 <div class="panel-body">
+  <div id="qc_secs" style="display:flex;gap:0;margin-bottom:12px;border:1px solid var(--line-2);border-radius:10px;overflow:hidden;width:max-content;max-width:100%">
+    <button type="button" class="qsec on" data-s="customer" onclick="qcSec('customer')">Customer complaints <b id="sc_cust">0</b></button>
+    <button type="button" class="qsec" data-s="internal" onclick="qcSec('internal')">Internal complaints <b id="sc_int">0</b></button>
+  </div>
+  <style>
+    .qsec{border:0;background:#fff;padding:9px 18px;font-size:13px;font-weight:600;color:#475569;cursor:pointer}
+    .qsec+.qsec{border-left:1px solid var(--line-2)}
+    .qsec b{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:10px;background:#eef2f7;font-size:11.5px}
+    .qsec.on{background:#1d4e74;color:#fff}.qsec.on b{background:rgba(255,255,255,.2);color:#fff}
+  </style>
   <div class="qc-tabs" id="qc_tabs" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
     <button type="button" class="pill on" data-q="production" onclick="qcTab('production')">Pending Production <b id="tc_prod">0</b></button>
     <button type="button" class="pill" data-q="sales" onclick="qcTab('sales')">Pending Sales <b id="tc_sales">0</b></button>
@@ -374,7 +384,10 @@ async function qcLoad(){
   catch(e){h.innerHTML='<div class="empty" style="color:#c23438">Couldn’t load the register. Try again.</div>';return;}
   qcRender();
 }
-var QTAB='production';
+var QTAB='production',QSEC='customer';
+// Customer complaints are numbered CMP-YYYY-NNN; everything else (BSC-QC-…, raised by BSC on suppliers) is internal.
+function secOf(x){return /^CMP-/i.test(String(x.complaint_no||''))?'customer':'internal';}
+function qcSec(s){QSEC=s;document.querySelectorAll('#qc_secs .qsec').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-s')===s);});qcRender();}
 function queueOf(x){var s=String(x.status||'Open');
   if(s==='Pending Sales Review'||s==='Awaiting Customer Response')return'sales';
   if(s==='Resolved'||s==='Closed'||s==='Declined')return'done';
@@ -388,13 +401,17 @@ function stBadge(s){s=String(s||'');var l=s.toLowerCase();var cls='open';
 function qcTab(q){QTAB=q;document.querySelectorAll('#qc_tabs .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-q')===q);});qcRender();}
 function qcRender(){
   var host=document.getElementById('qc_rows'),q=(v('qc_search')||'').toLowerCase();
-  var mon=curMon(),n=0,cprod=0,csales=0,cdone=0;
-  QC.forEach(function(x){var dt=String(x.qc_date||x.created_at||'').slice(0,7);if(dt===mon)n++;var qq=queueOf(x);if(qq==='production')cprod++;else if(qq==='sales')csales++;else cdone++;});
+  var mon=curMon(),n=0,cprod=0,csales=0,cdone=0,sp=0,ss=0,sd=0,sa=0,ncust=0,nint=0;
+  QC.forEach(function(x){var dt=String(x.qc_date||x.created_at||'').slice(0,7);if(dt===mon)n++;var qq=queueOf(x);if(qq==='production')cprod++;else if(qq==='sales')csales++;else cdone++;
+    if(secOf(x)==='customer')ncust++;else nint++;
+    if(secOf(x)===QSEC){sa++;if(qq==='production')sp++;else if(qq==='sales')ss++;else sd++;}});
   document.getElementById('kpi_n').textContent=n;document.getElementById('kpi_prod').textContent=cprod;
   document.getElementById('kpi_sales').textContent=csales;document.getElementById('kpi_done').textContent=cdone;
-  document.getElementById('tc_prod').textContent=cprod;document.getElementById('tc_sales').textContent=csales;
-  document.getElementById('tc_done').textContent=cdone;document.getElementById('tc_all').textContent=QC.length;
+  document.getElementById('sc_cust').textContent=ncust;document.getElementById('sc_int').textContent=nint;
+  document.getElementById('tc_prod').textContent=sp;document.getElementById('tc_sales').textContent=ss;
+  document.getElementById('tc_done').textContent=sd;document.getElementById('tc_all').textContent=sa;
   var rows=QC.filter(function(x){
+    if(secOf(x)!==QSEC)return false;
     if(QTAB!=='all'&&queueOf(x)!==QTAB)return false;
     if(q&&[x.complaint_no,x.customer_name,x.grade,x.batch_number,x.vendor_name,x.mill].join(' ').toLowerCase().indexOf(q)<0)return false;
     return true;});
