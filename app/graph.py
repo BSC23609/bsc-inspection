@@ -673,3 +673,27 @@ async def delete_table_row(token: str, item_id: str, table: str, index: int) -> 
     return True
 
 # redeploy: flush Graph token cache after Mail.Send grant (2026-12-15T08:16Z)
+
+
+async def get_table_row(token: str, item_id: str, table: str, index: int) -> list:
+    """Values of one table body row by 0-based index."""
+    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
+           f"/tables/{table}/rows/itemAt(index={int(index)})")
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
+    if r.status_code >= 300:
+        raise RuntimeError(f"row read index={index} failed ({r.status_code}): {r.text[:200]}")
+    vals = (r.json().get("values") or [[]])[0]
+    return ["" if v is None else v for v in vals]
+
+
+async def update_table_row(token: str, item_id: str, table: str, index: int, values: list):
+    """Overwrite one table body row (0-based index) in place."""
+    url = (f"{_GRAPH}/users/{USER_ID}/drive/items/{item_id}/workbook"
+           f"/tables/{table}/rows/itemAt(index={int(index)})")
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.patch(url, headers={"Authorization": f"Bearer {token}",
+                                        "Content-Type": "application/json"},
+                          json={"values": [_clean_row(values)]})
+    if r.status_code >= 300:
+        raise RuntimeError(f"row update index={index} failed ({r.status_code}): {r.text[:200]}")
