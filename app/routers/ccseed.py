@@ -277,4 +277,31 @@ async def apply(token: str = Query(""), confirm: str = Query("")):
     rows = await db.fetch("SELECT report_no FROM eightd_reports ORDER BY report_no")
     for r in rows:
         out["eightd"].append({"no": r["report_no"], "onedrive": await E.od_sync(r["report_no"])})
+    # OneDrive reads lag behind writes, so per-report appends can overwrite each other:
+    # write the whole register once at the end.
+    full = await db.fetch("SELECT * FROM eightd_reports ORDER BY report_no")
+    lines = ["Report No,Date,Customer,Part,NCR Ref,Priority,Status,PDF,Created By,Created At"]
+    for r in full:
+        ca = r["created_at"]
+        lines.append(odsync.csv_line([r["report_no"], str(r["report_date"] or ""), r["customer"] or "",
+                                      r["part"] or "", r["ncr_ref"] or "", r["priority"] or "",
+                                      r["status"] or "", r["pdf_path"] or "", r["created_by"] or "",
+                                      ca.astimezone(IST).strftime("%d-%b-%Y %H:%M") if ca else ""]).rstrip("\n"))
+    await graph.upload_file(tok, E.CSV_PATH, ("\n".join(lines) + "\n").encode("utf-8"), "text/csv")
+    out["register_rows"] = len(full)
+
+    # Complaint register CSV: rebuild from the database (all complaints, by number)
+    qs = await db.fetch("SELECT * FROM quality_complaints ORDER BY complaint_no")
+    ql = ["Complaint No,Source,Date,Filed By,Customer,Grade,Batch,Invoice,Qty (T),Mill,"
+          "Vendor,Status,Defect,Created By,Created At"]
+    for r in qs:
+        ca = r["created_at"]
+        ql.append(odsync.csv_line([r["complaint_no"], r["source"] or "", str(r["qc_date"] or ""),
+                                   r["filed_by"] or "", r["customer_name"] or "", r["grade"] or "",
+                                   r["batch_number"] or "", r["invoice_no"] or "", r["quantity"] or "",
+                                   r["mill"] or "", r["vendor_name"] or "", r["status"] or "",
+                                   r["defect_description"] or "", r["created_by"] or "",
+                                   ca.astimezone(IST).strftime("%d-%b-%Y %H:%M") if ca else ""]).rstrip("\n"))
+    await graph.upload_file(tok, C.CSV_PATH, ("\n".join(ql) + "\n").encode("utf-8"), "text/csv")
+    out["complaint_register_rows"] = len(qs)
     return JSONResponse(json.loads(json.dumps(out, default=str)))

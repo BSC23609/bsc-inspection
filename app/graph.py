@@ -233,7 +233,7 @@ async def set_file_dates(token: str, item_id: str, modified_iso: str,
 async def read_text(token: str, path: str) -> str | None:
     """Return a file's text content, or None if it doesn't exist."""
     url = _item_url(path, "/content")
-    async with httpx.AsyncClient(timeout=30) as c:
+    async with httpx.AsyncClient(timeout=30, follow_redirects=True) as c:
         r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
     if r.status_code == 200:
         return r.text
