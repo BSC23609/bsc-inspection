@@ -47,10 +47,10 @@ COMPLAINTS = [
          resolution="Width traced to the as-received mother coil (mill-edge width); the CTL process "
                     "cuts to length only and does not change width. Taken up with the coil supplier (SAIL). "
                     "Coil width now checked against the customer requirement at inward and order review. "
-                    "Customer accepted and closed the complaint. 8D report BSC-8D-2026-002.",
+                    "Customer accepted (15-07-2026) and closed the complaint. 8D report BSC-8D-2026-002.",
          photos=[f"{ONEDRIVE_BASE}/Customer Complaints/CMP-2026-002/photo-1.png",
                  f"{ONEDRIVE_BASE}/Customer Complaints/CMP-2026-002/photo-2.png"],
-         closed=None, eightd="BSC-8D-2026-002"),
+         closed="2026-07-14", eightd="BSC-8D-2026-002"),
     dict(complaint_no="CMP-2026-003", qc_date="2026-08-07", customer_name="WHEELS INDIA",
          filed_by="Wheels India", dimensions="11.2 x 245 x 1834 (WIR006) - job work",
          quantity="350 nos", handler="Primith P",
@@ -182,7 +182,7 @@ EIGHTDS = [
              d7_prevent="1. Inward inspection checklist: coil width vs customer requirement added - Quality\n"
                         "2. Order review: customer width tolerance recorded and coils allotted to suit - "
                         "Sales / PPC\n3. Supplier feedback shared with SAIL on mill-edge width control",
-             d8_close_date="", d8_customer_accept="",
+             d8_close_date="2026-07-14", d8_customer_accept="2026-07-15",
              d8_recognition="The width variation was traced to the as-received coil and taken up with the "
                             "supplier. The customer accepted the explanation and actions and closed the "
                             "complaint.",
