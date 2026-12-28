@@ -410,6 +410,8 @@ function qcRender(){
   document.getElementById('sc_cust').textContent=ncust;document.getElementById('sc_int').textContent=nint;
   document.getElementById('tc_prod').textContent=sp;document.getElementById('tc_sales').textContent=ss;
   document.getElementById('tc_done').textContent=sd;document.getElementById('tc_all').textContent=sa;
+  // an empty queue in this section: show All instead of a blank table
+  var qn={production:sp,sales:ss,done:sd,all:sa}[QTAB];if(!qn&&sa&&QTAB!=='all'){QTAB='all';document.querySelectorAll('#qc_tabs .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-q')==='all');});}
   var rows=QC.filter(function(x){
     if(secOf(x)!==QSEC)return false;
     if(QTAB!=='all'&&queueOf(x)!==QTAB)return false;
