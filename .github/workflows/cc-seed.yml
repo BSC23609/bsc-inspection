@@ -1,0 +1,26 @@
+name: Customer complaints + 8D register update
+
+# step=preview  show what will be written (no changes)
+# step=apply    write CMP-2026-001..004 and BSC-8D-2026-001..004, regenerate PDFs and registers
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'preview | apply'
+        default: 'preview'
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Run
+        env:
+          BASE: https://qms.bharatsteels.in
+          TOK: BSC%40123
+        run: |
+          if [ "${{ inputs.step }}" = "apply" ]; then
+            curl -sS --max-time 290 "$BASE/quality/admin/ccseed/apply?token=$TOK&confirm=yes" | jq . || true
+          else
+            curl -sS --max-time 60 "$BASE/quality/admin/ccseed/preview?token=$TOK" | jq . || true
+          fi

@@ -116,7 +116,8 @@
 
   <div class="e8-d">
     <div class="dh"><span class="dn">D8</span><div><div class="dt">Recognize Team &amp; Close</div><div class="dd">Recognize the team's contribution and close the report.</div></div></div>
-    <div class="row r3"><div class="field"><label>Closure Date</label><input type="date" id="d8_close_date"></div></div>
+    <div class="row r3"><div class="field"><label>Closure Date</label><input type="date" id="d8_close_date"></div><div class="field"><label>Customer Acceptance</label><input type="date" id="d8_customer_accept"></div></div>
+    <div class="row r3"><div class="field"><label>Prepared By</label><input id="d8_prepared" placeholder="Name, designation"></div><div class="field"><label>Reviewed By</label><input id="d8_reviewed" placeholder="Name, designation"></div><div class="field"><label>Approved By</label><input id="d8_approved" placeholder="Name, designation"></div></div>
     <div class="field"><label>Recognition / Closure Notes</label><textarea id="d8_recognition" placeholder="Lessons learned, recognition, sign-off"></textarea></div>
   </div>
 
@@ -138,7 +139,7 @@
 {% block scripts %}
 <script>
 var E8=[];
-var E8_FIELDS=['d1_champion','d1_leader','d1_members','d2_problem','d2_where','d2_when','d2_detected','d2_qty','d3_containment','d4_root_cause','d4_why','d4_escape','d5_corrective','d6_implement','d7_prevent','d8_recognition','d8_close_date'];
+var E8_FIELDS=['d1_champion','d1_leader','d1_members','d2_problem','d2_where','d2_when','d2_detected','d2_qty','d3_containment','d4_root_cause','d4_why','d4_escape','d5_corrective','d6_implement','d7_prevent','d8_recognition','d8_close_date','d8_customer_accept','d8_prepared','d8_reviewed','d8_approved'];
 function v(id){var e=document.getElementById(id);return e?e.value:'';}
 function sv(id,val){var e=document.getElementById(id);if(e)e.value=(val==null?'':val);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}

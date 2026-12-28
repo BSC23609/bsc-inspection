@@ -898,6 +898,16 @@ def build_pdi_pdf(rep: dict, tol: dict) -> bytes:
 # ============================================================
 NAVY = colors.HexColor("#1d4e74")
 NAVY_HEAD = colors.HexColor("#e7eef6")
+EIGHTD_DOCNO = "BSCQMS-QUA-003"   # document number of the 8D report format
+
+
+def _fmt_date(v) -> str:
+    """'2026-04-27' -> '27-04-2026'; anything else passes through."""
+    t = str(v or "")[:10]
+    try:
+        return datetime.strptime(t, "%Y-%m-%d").strftime("%d-%m-%Y")
+    except ValueError:
+        return str(v or "")
 
 
 def build_8d_pdf(rep: dict) -> bytes:
@@ -923,7 +933,7 @@ def build_8d_pdf(rep: dict) -> bytes:
             logo = ""
     title_block = [Paragraph("8D PROBLEM SOLVING REPORT", st["title"]),
                    Paragraph("Eight Disciplines · D1–D8", st["sub"])]
-    meta = Paragraph(f"{rep.get('report_no') or '-'}<br/>{str(rep.get('report_date') or '')[:10]}", st["meta"])
+    meta = Paragraph(f"{EIGHTD_DOCNO}<br/>{rep.get('report_no') or '-'}<br/>{_fmt_date(rep.get('report_date'))}", st["meta"])
     head = Table([[logo, title_block, meta]], colWidths=[125, None, 140])
     head.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("ALIGN", (0, 0), (0, 0), "LEFT"),
                               ("LINEBELOW", (0, 0), (-1, 0), 1.1, NAVY), ("BOTTOMPADDING", (0, 0), (-1, 0), 8)]))
@@ -967,7 +977,7 @@ def build_8d_pdf(rep: dict) -> bytes:
         story.append(Spacer(1, 10))
 
     bar("REPORT DETAILS")
-    pairs([("Report No", rep.get("report_no")), ("Date", rep.get("report_date")), ("Customer", rep.get("customer")),
+    pairs([("Report No", rep.get("report_no")), ("Date", _fmt_date(rep.get("report_date"))), ("Customer", rep.get("customer")),
            ("Part", rep.get("part")), ("NCR / Complaint Ref", rep.get("ncr_ref")), ("Priority", rep.get("priority")),
            ("Status", rep.get("status"))])
 
@@ -991,13 +1001,28 @@ def build_8d_pdf(rep: dict) -> bytes:
     block("D6 · Implement &amp; Validate", d.get("d6_implement"))
     block("D7 · Prevent Recurrence", d.get("d7_prevent"))
     bar("D8 · RECOGNIZE TEAM &amp; CLOSE")
-    pairs([("Closure Date", d.get("d8_close_date"))], cols=3)
+    pairs([("Closure Date", _fmt_date(d.get("d8_close_date"))),
+           ("Customer Acceptance", _fmt_date(d.get("d8_customer_accept"))),
+           ("Status", rep.get("status"))], cols=3)
     if _fmt(d.get("d8_recognition")):
         block("D8 · Recognition / Closure Notes", d.get("d8_recognition"))
+    signs = [("Prepared By", d.get("d8_prepared")), ("Reviewed By", d.get("d8_reviewed")),
+             ("Approved By", d.get("d8_approved"))]
+    if any(_fmt(v) for _, v in signs):
+        bar("SIGN-OFF")
+        cells = [[Paragraph(lab, st["lab"]), Spacer(1, 2),
+                  Paragraph((_fmt(v) or "-").replace("\n", "<br/>"), st["val"]), Spacer(1, 16),
+                  Paragraph("Signature &amp; Date", st["lab"])] for lab, v in signs]
+        t = Table([cells], colWidths=[W / 3.0] * 3)
+        t.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("BOX", (0, 0), (-1, -1), 0.4, GRID),
+                               ("INNERGRID", (0, 0), (-1, -1), 0.3, GRID), ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                               ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+        story.append(t)
+        story.append(Spacer(1, 8))
 
     gen = datetime.now().strftime("%d-%b-%Y %H:%M")
     story.append(Spacer(1, 4))
-    story.append(Paragraph(f"Bharat Steel (Chennai) Pvt. Ltd. &nbsp;·&nbsp; Prepared by {_fmt(rep.get('created_by')) or '-'} &nbsp;·&nbsp; Generated {gen}",
+    story.append(Paragraph(f"Doc No: {EIGHTD_DOCNO} &nbsp;·&nbsp; Bharat Steel (Chennai) Pvt. Ltd. &nbsp;·&nbsp; Generated {gen}",
                            ParagraphStyle("g", fontName="Helvetica", fontSize=7.5, textColor=MUT, alignment=2)))
     doc.build(story)
     return buf.getvalue()

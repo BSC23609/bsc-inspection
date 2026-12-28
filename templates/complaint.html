@@ -222,6 +222,8 @@ function curMon(){var n=new Date();return n.getFullYear()+'-'+pad(n.getMonth()+1
 function pillGroup(gid,hid){document.addEventListener('click',function(e){var b=e.target.closest?e.target.closest('#'+gid+' .pill'):null;
   if(b){document.querySelectorAll('#'+gid+' .pill').forEach(function(p){p.classList.toggle('on',p===b);});document.getElementById(hid).value=b.getAttribute('data-v');}});}
 ['qc_source:qc_source_v','qc_mill:qc_mill_v','qc_vendor:qc_vendor_v','qc_status:qc_status_v'].forEach(function(m){var p=m.split(':');pillGroup(p[0],p[1]);});
+// new complaint: Customer -> CMP-YYYY-NNN, Vendor/internal -> BSC-QC-YYYY-NNN
+document.addEventListener('click',function(e){if(e.target.closest&&e.target.closest('#qc_source .pill')&&!v('qc_edit'))setTimeout(qcNext,0);});
 function setPill(gid,hid,val){sv(hid,val||'');document.querySelectorAll('#'+gid+' .pill').forEach(function(p){p.classList.toggle('on',p.getAttribute('data-v')===val);});}
 
 function qcAddPhotos(inp){var files=Array.from(inp.files||[]);inp.value='';if(!files.length)return;
@@ -350,7 +352,7 @@ async function qcReadAll(){
 qcSlotsRender();
 function qcRenderPhotos(){var h=document.getElementById('qc_photos');h.innerHTML=qcPhotos.map(function(p,i){return '<div class="photo has" style="background-image:url('+p+')" title="Remove" onclick="qcPhotos.splice('+i+',1);qcRenderPhotos()"></div>';}).join('');}
 
-async function qcNext(){try{var r=await fetch('/complaint/next-number',{cache:'no-store'});if(r.ok){var d=await r.json();sv('qc_no',d.complaint_no);}}catch(e){}}
+async function qcNext(){try{var r=await fetch('/complaint/next-number?source='+encodeURIComponent(v('qc_source_v')||'Customer'),{cache:'no-store'});if(r.ok){var d=await r.json();sv('qc_no',d.complaint_no);}}catch(e){}}
 async function qcReset(scroll){
   document.getElementById('qc_edit').value='';
   document.getElementById('qc_form_title').textContent='New complaint';

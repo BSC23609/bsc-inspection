@@ -124,7 +124,7 @@ async def customer_submit(body: PublicComplaintIn, request: Request):
     phone = (body.phone or "").strip() or str(prof.get("phone") or "").strip()
     contact = (body.contact_name or "").strip() or (prof.get("contact") or "").strip() or company
 
-    cno = await C._next_number()
+    cno = await C._next_number("Customer")
     photos = (body.photos or [])[:6]
     assets = await C._handle_assets(cno, {}, photos)
     await db.execute(

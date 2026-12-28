@@ -79,18 +79,25 @@ def _safe(s, n=50):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(s or ""))[:n]
 
 
-async def _next_number() -> str:
+def _series(source: str) -> str:
+    """Customer complaints use CMP-YYYY-NNN; vendor / internal complaints (e.g. raised
+    by BSC on SAIL) keep BSC-QC-YYYY-NNN."""
+    return "BSC-QC" if (source or "Customer").strip().lower().startswith("v") else "CMP"
+
+
+async def _next_number(source: str = "Customer") -> str:
     yr = datetime.now(IST).year
+    pre = f"{_series(source)}-{yr}-"
     n = await db.fetchval(
-        "SELECT COALESCE(MAX((split_part(complaint_no,'-',4))::int),0) FROM quality_complaints "
-        "WHERE complaint_no LIKE $1", f"BSC-QC-{yr}-%")
-    return f"BSC-QC-{yr}-{int(n or 0) + 1:03d}"
+        "SELECT COALESCE(MAX(substring(complaint_no from '([0-9]+)$')::int),0) "
+        "FROM quality_complaints WHERE complaint_no LIKE $1", pre + "%")
+    return f"{pre}{int(n or 0) + 1:03d}"
 
 
 @router.get("/next-number")
-async def qc_next(emp: dict = Depends(require_employee)):
+async def qc_next(source: str = Query("Customer"), emp: dict = Depends(require_employee)):
     await ensure_table()
-    return JSONResponse({"complaint_no": await _next_number()}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"complaint_no": await _next_number(source)}, headers={"Cache-Control": "no-store"})
 
 
 async def _upload_asset(token, folder: str, name: str, data_url: str) -> Optional[dict]:
