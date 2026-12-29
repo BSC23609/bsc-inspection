@@ -4431,17 +4431,20 @@ async def breakdown_regen_pdf(token: str = Query(default=""), id: int = Query(de
 
 @router.get("/breakdown/reassign")
 async def breakdown_reassign(token: str = Query(default=""), id: int = Query(default=0),
-                             to: str = Query(default=""), closed_by: str = Query(default=""),
+                             to: str = Query(default=""), by: str = Query(default=""),
+                             closed_by: str = Query(default=""),
                              regen: int = Query(default=1), emp: dict = Depends(current_employee)):
-    """Correct who a breakdown is ASSIGNED TO and/or who CLOSED it, then (by default) rebuild
-    its OneDrive PDF so the report shows the right names. Admin session or ?token=AGENT_TOKEN.
+    """Correct who a breakdown is ASSIGNED TO, ASSIGNED BY (raised it) and/or who CLOSED it,
+    then (by default) rebuild its OneDrive PDF so the report shows the right names. Admin
+    session or ?token=AGENT_TOKEN.
       ?id=67&to=Ragupathi C                 reassign; Closed by is set to the same person too
                                             (only if the breakdown is already closed)
+      ?id=67&by=Yuvaraj                     change only Assigned By (reported_by)
       ?id=67&to=Ragupathi C&closed_by=Velu C  set a different Closed by name
       ?id=67&closed_by=Ragupathi C          change only Closed by
       ?id=67&to=...&regen=0                 change the record without rebuilding the PDF
-    'to' matches an employee by exact name or emp_no (case-insensitive); a single partial
-    name match is also accepted."""
+    'to'/'by' match an employee by exact name or emp_no (case-insensitive); a single partial
+    name match is also accepted. 'by' falls back to free text if no employee matches."""
     await ensure_tables()
     if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
         raise HTTPException(403, "Admins only")
@@ -4469,6 +4472,22 @@ async def breakdown_reassign(token: str = Query(default=""), id: int = Query(def
             "UPDATE maint_breakdowns SET assignee_emp_id=$2, assignees=$3::jsonb WHERE id=$1",
             id, ne["id"], json.dumps([ne["id"]]))
         changed["assigned_to"] = ne["name"] or ne["emp_no"]
+    # Assigned By (reported_by): set the display text, and link reported_by_emp_id when the
+    # name matches an employee (so the PDF/board stay consistent). Free text if no match.
+    bb = (by or "").strip()
+    if bb:
+        nb = await db.fetchrow(
+            "SELECT id, name, emp_no FROM employees "
+            "WHERE lower(btrim(name))=lower(btrim($1)) OR lower(btrim(emp_no))=lower(btrim($1)) "
+            "ORDER BY id LIMIT 1", bb)
+        if not nb:
+            candb = await db.fetch("SELECT id, name, emp_no FROM employees WHERE name ILIKE '%'||$1||'%'", bb)
+            if len(candb) == 1:
+                nb = candb[0]
+        disp = (nb["name"] or nb["emp_no"]) if nb else bb
+        await db.execute("UPDATE maint_breakdowns SET reported_by=$2, reported_by_emp_id=$3 WHERE id=$1",
+                         id, disp, (nb["id"] if nb else None))
+        changed["assigned_by"] = disp
     # Closed by: use the explicit value, else mirror the new assignee — but only when the
     # breakdown already HAS a closer (don't invent one for a still-open breakdown).
     cur_cb = (row.get("closed_by") or "").strip()

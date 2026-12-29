@@ -1,10 +1,16 @@
 """Build the Maintenance Log / Machine History Card workbook from the app's own
-recorded data (maint_logs + maint_breakdowns), matching the Bharat Steel layout:
-LOG (master log), DASHBOARD (stats), one Machine History Card per machine, plus
-Machines and Lists. Returns .xlsx bytes. Pure openpyxl, values computed in Python
-(no Excel formulas) so the saved file is correct the moment it opens."""
+recorded data (maint_logs + maint_breakdowns), in the Bharat Steel "Machine
+History Card" layout: README, DASHBOARD, LOG (master log), one two-pane Machine
+History Card per machine (identity + KPI tiles + record log on the left, a
+monthly-trend table on the right), plus Machines, Calendar and Lists.
+
+Values are computed in Python (no Excel formulas) so the saved file is correct
+the moment it opens. Only the PRESENTATION is defined here — the data logic
+(which jobs/breakdowns become rows, and how hours are measured) lives in
+`_events` / `_summary` and is unchanged."""
 import io
 import re
+import calendar as _cal
 from datetime import datetime, date, time, timedelta, timezone
 from collections import defaultdict
 
@@ -12,20 +18,38 @@ import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
-# ---- Bharat Steel palette ----
-NAVY = "1F3B5B"      # header fill
-NAVY2 = "2E4A6B"
-YELLOW = "FFF2CC"    # breakdown / highlight
-GREY = "EDEDED"
+# ---- Bharat Steel "Machine History Card" palette (matches the master template) ----
+NAVY = "1F3864"        # title bands, KPI label strips, table headers
+BLUE = "2E5496"        # section bands (ANALYSIS / RECORD LOG / MONTHLY TREND)
+LIGHTBLUE = "D9E1F2"   # machine-number chip
+GREY = "F2F2F2"        # KPI value tiles, trend data, alternate record rows
+DOCGREY = "D9D9D9"     # doc-control chips
+ORANGE = "C55A11"      # TOTAL row in the monthly-trend table
+YELLOW = "FFF2CC"      # manual fill-in fields (capacity, mfg/purchase)
 GREEN = "E2EFDA"
 LINE = "BFBFBF"
 
-WHITE_BOLD = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-HEAD_FONT = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
-TITLE_FONT = Font(name="Calibri", size=13, bold=True, color="1F3B5B")
+SHIFT_HRS = 9          # single shift, 09:00-19:00 working window
+SHIFT_START = time(9, 0)
+SHIFT_END = time(19, 0)
+
+CAT_BD = "Breakdown Maintenance"
+CAT_SCHED = "Scheduled Preventive Maintenance"
+CAT_UNSCHED = "Unscheduled Preventive Maintenance"
+
+TITLE_FONT = Font(name="Calibri", size=12, bold=True, color="FFFFFF")
+BAND_FONT = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+HEAD_FONT = Font(name="Calibri", size=9, bold=True, color="FFFFFF")
 LBL_FONT = Font(name="Calibri", size=9, bold=True, color="404040")
+IDLBL_FONT = Font(name="Calibri", size=9, bold=True, color="000000")
+NAME_FONT = Font(name="Calibri", size=10, bold=True, color="2E75B6")
+CHIP_FONT = Font(name="Calibri", size=10, bold=True, color="1F3864")
+KPI_FONT = Font(name="Calibri", size=13, bold=True, color="1F3864")
 VAL_FONT = Font(name="Calibri", size=10)
 BODY_FONT = Font(name="Calibri", size=9)
+DOC_FONT = Font(name="Calibri", size=9, bold=True, color="404040")
+TOTAL_FONT = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+TOTVAL_FONT = Font(name="Calibri", size=10, bold=True, color="1F3864")
 
 CENTER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 LEFT = Alignment(horizontal="left", vertical="center", wrap_text=True)
@@ -48,8 +72,8 @@ def _hrs(start, end):
 
 
 def _work_hrs(start, end, holidays):
-    """Breakdown downtime counting only the plant working window (09:00–19:00) on
-    working days — Sundays and dates in `holidays` (ISO strings) contribute 0."""
+    """Breakdown downtime counting only the plant working window (09:00-19:00) on
+    working days - Sundays and dates in `holidays` (ISO strings) contribute 0."""
     if not start or not end:
         return None
     try:
@@ -63,8 +87,8 @@ def _work_hrs(start, end, holidays):
     last = end.date()
     while day <= last:
         if not (day.weekday() == 6 or day.isoformat() in holidays):
-            ws = datetime.combine(day, time(9, 0), tzinfo=start.tzinfo)
-            we = datetime.combine(day, time(19, 0), tzinfo=start.tzinfo)
+            ws = datetime.combine(day, SHIFT_START, tzinfo=start.tzinfo)
+            we = datetime.combine(day, SHIFT_END, tzinfo=start.tzinfo)
             s = start if start > ws else ws
             e = end if end < we else we
             if e > s:
@@ -73,9 +97,7 @@ def _work_hrs(start, end, holidays):
     return round(total, 2)
 
 
-# Stored timestamps are TIMESTAMPTZ (UTC). Convert to IST (UTC+5:30, no DST) so the log shows
-# the real plant times — e.g. a 1:23 PM raise is 13:23, not 07:53 UTC — and the 09:00–19:00
-# working-hours window is measured against IST.
+# Stored timestamps are TIMESTAMPTZ (UTC). Convert to IST (UTC+5:30, no DST).
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
@@ -120,6 +142,42 @@ def _sheet_name(code, name):
     return base[:31] or "SHEET"
 
 
+def _working_days(y, m, holidays):
+    """Days in month y-m that are not Sundays and not in `holidays` (ISO strings)."""
+    holidays = holidays or set()
+    n = _cal.monthrange(y, m)[1]
+    cnt = 0
+    for d in range(1, n + 1):
+        dt = date(y, m, d)
+        if dt.weekday() != 6 and dt.isoformat() not in holidays:
+            cnt += 1
+    return cnt
+
+
+def _months_span(events):
+    """Ordered list of (first-of-month date, 'Mon-YY') from the earliest event month
+    to the latest. Empty -> the current IST month alone."""
+    today = datetime.now(IST).date()
+    cap = date(today.year, today.month, 1)   # don't show months beyond the current one
+    ds = [_datepart(e["dt"]) for e in events if e.get("dt")]
+    ds = [d for d in ds if d]
+    if not ds:
+        return [(cap, cap.strftime("%b-%y"))]
+    lo = min(ds)
+    hi = min(max(ds), cap)
+    if hi < lo:
+        hi = lo
+    out = []
+    y, m = lo.year, lo.month
+    while (y, m) <= (hi.year, hi.month):
+        d0 = date(y, m, 1)
+        out.append((d0, d0.strftime("%b-%y")))
+        m += 1
+        if m > 12:
+            m = 1; y += 1
+    return out
+
+
 # ------------------------------------------------------------------ events
 def _events(logs, breakdowns, assets, employees, holidays=None):
     """Normalise PM completions + breakdowns into one list of log dicts."""
@@ -144,18 +202,15 @@ def _events(logs, breakdowns, assets, employees, holidays=None):
             "asset_id": b.get("asset_id"),
             "desc": (b.get("problem") or "").strip() or "Breakdown",
             "start": _timepart(raised), "end": _timepart(closed),
-            "hrs": _work_hrs(raised, closed, holidays),   # working-window downtime (09:00–19:00, skip Sun/holidays)
-            "category": ("Unscheduled Preventive Maintenance"
+            "hrs": _work_hrs(raised, closed, holidays),
+            "category": (CAT_UNSCHED
                          if str(b.get("wo_type") or "").strip().lower().startswith("unscheduled")
-                         else "Breakdown Maintenance"),
+                         else CAT_BD),
             "by": who, "action": (b.get("resolution") or b.get("remarks") or "").strip(),
             "status": "Completed" if (b.get("status") == "closed" or closed) else "Pending",
             "is_breakdown": True,
         })
 
-    # Preventive completions: ONE row per machine per day. A daily checklist can be
-    # submitted several times a day (each submit writes a log row); the log should show
-    # a single consolidated entry per machine per day — keep the latest submission.
     pm_latest = {}
     for l in logs:
         done = _d(l.get("done_at"))
@@ -171,7 +226,7 @@ def _events(logs, breakdowns, assets, employees, holidays=None):
             "asset_id": l.get("asset_id"),
             "desc": "Preventive maintenance checklist",
             "start": _timepart(sa), "end": _timepart(ea), "hrs": _hrs(sa, ea),
-            "category": "Scheduled Preventive Maintenance",
+            "category": CAT_SCHED,
             "by": emp_by.get(l.get("done_by_emp_id")) or (l.get("done_by") or ""),
             "action": (l.get("remarks") or "").strip() or "Checklist completed",
             "status": "Completed" if st in ("", "done", "completed", "ok") else st.title(),
@@ -187,13 +242,86 @@ def _events(logs, breakdowns, assets, employees, holidays=None):
     return ev
 
 
-# ------------------------------------------------------------------ writers
-def _band(ws, row, col1, col2, text, fill=NAVY, font=HEAD_FONT):
+def _summary(events):
+    bd = [e for e in events if e["is_breakdown"]]
+    sched = [e for e in events if e["category"] == CAT_SCHED]
+    unsched = [e for e in events if e["category"] == CAT_UNSCHED]
+    pm = [e for e in events if not e["is_breakdown"]]
+    bd_hrs = round(sum(e["hrs"] or 0 for e in bd), 2)
+    pm_hrs = round(sum(e["hrs"] or 0 for e in pm), 2)
+    down = round(sum(e["hrs"] or 0 for e in events), 2)
+    by_machine = defaultdict(float)
+    for e in events:
+        by_machine[e["code"] or e["name"]] += (e["hrs"] or 0)
+    worst = max(by_machine, key=by_machine.get) if by_machine and max(by_machine.values()) > 0 else "-"
+    _now = datetime.now(IST)
+    last = max((e["dt"] for e in events if e["dt"] and e["dt"] <= _now), default=None)
+    return {
+        "jobs": len(events), "breakdowns": len(bd), "bd_hrs": bd_hrs,
+        "sched_pm": len(sched), "unsched_pm": len(unsched), "pm_jobs": len(pm),
+        "pm_hrs": pm_hrs, "down": down,
+        "avg_hrs_bd": round(bd_hrs / len(bd), 2) if bd else 0,
+        "worst": worst, "last": last,
+    }
+
+
+def _month_trend(mine, months, holidays):
+    """Per-month trend rows for one machine's events.
+    Returns list of dicts keyed month, wdays, avail, bd_cnt, bd_hrs, pm_hrs, down, pct."""
+    by = defaultdict(lambda: {"bd_cnt": 0, "bd_hrs": 0.0, "pm_hrs": 0.0, "down": 0.0})
+    for e in mine:
+        m = _month(e["dt"])
+        h = e["hrs"] or 0
+        rec = by[m]
+        rec["down"] += h
+        if e["is_breakdown"]:
+            rec["bd_cnt"] += 1
+            rec["bd_hrs"] += h
+        else:
+            rec["pm_hrs"] += h
+    rows = []
+    for d0, label in months:
+        wd = _working_days(d0.year, d0.month, holidays)
+        avail = wd * SHIFT_HRS
+        r = by.get(label, {"bd_cnt": 0, "bd_hrs": 0.0, "pm_hrs": 0.0, "down": 0.0})
+        pct = (r["down"] / avail) if avail else 0
+        rows.append({"month": label, "wdays": wd, "avail": avail,
+                     "bd_cnt": r["bd_cnt"], "bd_hrs": round(r["bd_hrs"], 2),
+                     "pm_hrs": round(r["pm_hrs"], 2), "down": round(r["down"], 2),
+                     "pct": pct})
+    return rows
+
+
+# ------------------------------------------------------------------ styling helpers
+def _band(ws, row, col1, col2, text, fill=NAVY, font=BAND_FONT, height=None):
     ws.merge_cells(start_row=row, start_column=col1, end_row=row, end_column=col2)
     c = ws.cell(row, col1, text)
     c.fill = _fill(fill); c.font = font; c.alignment = CENTER
+    if height:
+        ws.row_dimensions[row].height = height
 
 
+def _tiles(ws, lab_row, labels, values, groups, nf="0"):
+    """Draw KPI tiles: each (start_col, span) in `groups` gets a navy label (lab_row)
+    and a grey value (lab_row+1), both merged across the span."""
+    for (c0, span), lab, val in zip(groups, labels, values):
+        ws.merge_cells(start_row=lab_row, start_column=c0, end_row=lab_row, end_column=c0 + span - 1)
+        lc = ws.cell(lab_row, c0, lab)
+        lc.fill = _fill(NAVY); lc.font = HEAD_FONT; lc.alignment = CENTER; lc.border = BORDER
+        ws.merge_cells(start_row=lab_row + 1, start_column=c0, end_row=lab_row + 1, end_column=c0 + span - 1)
+        vc = ws.cell(lab_row + 1, c0, val)
+        vc.fill = _fill(GREY); vc.font = KPI_FONT; vc.alignment = CENTER; vc.border = BORDER
+        if isinstance(val, (int, float)):
+            vc.number_format = nf
+
+
+def _thead(ws, row, headers, start=1, fill=NAVY, font=HEAD_FONT):
+    for i, h in enumerate(headers, start):
+        c = ws.cell(row, i, h)
+        c.fill = _fill(fill); c.font = font; c.alignment = CENTER; c.border = BORDER
+
+
+# ------------------------------------------------------------------ LOG
 def _log_sheet(ws, events):
     cols = ["SI.NO", "DATE", "MAC. NO.", "MACHINE NAME", "DESCRIPTION OF PROBLEM / WORK",
             "START TIME", "END TIME", "TOTAL HRS", "CATEGORY", "ATTENDED BY",
@@ -201,12 +329,12 @@ def _log_sheet(ws, events):
     widths = [7, 12, 12, 26, 38, 10, 10, 9, 24, 18, 34, 12, 9]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
-    _band(ws, 1, 1, len(cols), "MASTER MAINTENANCE LOG — Bharat Steel (Chennai) Pvt. Ltd.", NAVY, Font(size=12, bold=True, color="FFFFFF"))
-    ws.cell(2, 1, "Auto-generated from the QMS maintenance module. One row per completed job / breakdown.").font = Font(size=8, italic=True, color="808080")
-    hr = 4
-    for i, c in enumerate(cols, 1):
-        cell = ws.cell(hr, i, c)
-        cell.fill = _fill(NAVY); cell.font = HEAD_FONT; cell.alignment = CENTER; cell.border = BORDER
+    _band(ws, 1, 1, len(cols), "MASTER MAINTENANCE LOG  —  Bharat Steel (Chennai) Pvt. Ltd.",
+          NAVY, TITLE_FONT, height=24)
+    ws.cell(2, 1, "Every completed maintenance job and breakdown. Auto-generated daily from the QMS maintenance module — one row per job.").font = Font(size=8, italic=True, color="808080")
+    ws.cell(3, 1, "TOTAL HRS = breakdown downtime inside the 09:00–19:00 working window (Sundays & holidays skipped); PM hours = actual start→end.").font = Font(size=8, italic=True, color="808080")
+    hr = 5
+    _thead(ws, hr, cols)
     r = hr + 1
     for n, e in enumerate(events, 1):
         vals = [n, _datepart(e["dt"]), e["code"], e["name"], e["desc"], e["start"], e["end"],
@@ -218,6 +346,12 @@ def _log_sheet(ws, events):
             cell.alignment = CENTER if i in (1, 2, 3, 6, 7, 8, 12, 13) else LEFT
             if i == 2 and isinstance(v, date):
                 cell.number_format = "dd-mmm-yy"
+            if i == 8 and isinstance(v, (int, float)):
+                cell.number_format = "0.0"
+        if (r - hr) % 2 == 0:
+            for i in range(1, len(cols) + 1):
+                if ws.cell(r, i).fill.patternType is None:
+                    ws.cell(r, i).fill = _fill(GREY)
         if e["is_breakdown"]:
             ws.cell(r, 9).fill = _fill(YELLOW)
         r += 1
@@ -225,129 +359,214 @@ def _log_sheet(ws, events):
     ws.auto_filter.ref = f"A{hr}:{get_column_letter(len(cols))}{max(hr, r-1)}"
 
 
-def _stat_grid(ws, row, pairs, col1=1, per=4):
-    """Draw label/value stat tiles. pairs = [(label, value), ...]."""
-    c = col1
-    for label, value in pairs:
-        ws.merge_cells(start_row=row, start_column=c, end_row=row, end_column=c + 1)
-        lc = ws.cell(row, c, label); lc.fill = _fill(GREY); lc.font = LBL_FONT; lc.alignment = CENTER; lc.border = BORDER
-        ws.merge_cells(start_row=row + 1, start_column=c, end_row=row + 1, end_column=c + 1)
-        vc = ws.cell(row + 1, c, value); vc.font = Font(size=12, bold=True, color="1F3B5B"); vc.alignment = CENTER; vc.border = BORDER
-        c += 2
-        if c > col1 + per * 2 - 1:
-            c = col1; row += 2
-
-
-def _summary(events):
-    tot = len(events)
-    bd = [e for e in events if e["is_breakdown"]]
-    pm = [e for e in events if not e["is_breakdown"]]
-    bd_hrs = round(sum(e["hrs"] or 0 for e in bd), 2)
-    pm_hrs = round(sum(e["hrs"] or 0 for e in pm), 2)
-    down = round(sum(e["hrs"] or 0 for e in events), 2)
-    by_machine = defaultdict(float)
-    for e in events:
-        by_machine[e["code"] or e["name"]] += (e["hrs"] or 0)
-    worst = max(by_machine, key=by_machine.get) if by_machine else "—"
-    return {"jobs": tot, "breakdowns": len(bd), "bd_hrs": bd_hrs, "pm_jobs": len(pm),
-            "pm_hrs": pm_hrs, "down": down, "worst": worst}
-
-
-def _dashboard(ws, events):
-    ws.column_dimensions["A"].width = 26
-    for col in "BCDEFG":
-        ws.column_dimensions[col].width = 16
-    _band(ws, 1, 1, 8, "MAINTENANCE DASHBOARD — Bharat Steel (Chennai) Pvt. Ltd.", NAVY, Font(size=12, bold=True, color="FFFFFF"))
-    ws.cell(2, 1, "All figures are computed live from the maintenance log.").font = Font(size=8, italic=True, color="808080")
+# ------------------------------------------------------------------ DASHBOARD
+def _dashboard(ws, events, assets):
+    ws.column_dimensions["A"].width = 24
+    for col in "BCDEFGH":
+        ws.column_dimensions[col].width = 15
+    _band(ws, 1, 1, 8, "BHARAT STEEL CHENNAI  —  MAINTENANCE DASHBOARD", NAVY, TITLE_FONT, height=24)
+    ws.cell(2, 1, "All figures are computed live from the maintenance log. Refreshed automatically every day.").font = Font(size=8, italic=True, color="808080")
     s = _summary(events)
-    _stat_grid(ws, 4, [
-        ("TOTAL JOBS LOGGED", s["jobs"]), ("TOTAL BREAKDOWNS", s["breakdowns"]),
-        ("TOTAL B/D HOURS", s["bd_hrs"]), ("PM JOBS", s["pm_jobs"]),
-    ])
-    _stat_grid(ws, 7, [
-        ("PM HOURS", s["pm_hrs"]), ("TOTAL DOWNTIME HRS", s["down"]),
-        ("WORST MACHINE", s["worst"]), ("", ""),
-    ])
-    _band(ws, 10, 1, 4, "SECTION 1 — BREAKDOWNS BY MONTH", NAVY2)
-    hdr = ["MONTH", "NO. OF BREAKDOWNS", "TOTAL B/D HRS", "AVG HRS PER BREAKDOWN"]
-    for i, h in enumerate(hdr, 1):
-        cell = ws.cell(11, i, h); cell.fill = _fill(GREY); cell.font = LBL_FONT; cell.alignment = CENTER; cell.border = BORDER
-    months = defaultdict(lambda: [0, 0.0])
+    peak = "-"
+    bdmonths = defaultdict(lambda: [0, 0.0])
     for e in events:
         if e["is_breakdown"]:
-            m = _month(e["dt"])
-            months[m][0] += 1
-            months[m][1] += (e["hrs"] or 0)
+            m = _month(e["dt"]); bdmonths[m][0] += 1; bdmonths[m][1] += (e["hrs"] or 0)
+    if bdmonths:
+        peak = max(bdmonths, key=lambda k: bdmonths[k][0])
+    g4 = [(1, 2), (3, 2), (5, 2), (7, 2)]
+    _tiles(ws, 4, ["TOTAL JOBS LOGGED", "TOTAL BREAKDOWNS", "TOTAL B/D HOURS", "PM JOBS"],
+           [s["jobs"], s["breakdowns"], s["bd_hrs"], s["pm_jobs"]], g4, nf="0.0")
+    _tiles(ws, 7, ["PM HOURS", "TOTAL DOWNTIME HRS", "WORST MACHINE", "PEAK B/D MONTH"],
+           [s["pm_hrs"], s["down"], s["worst"], peak], g4, nf="0.0")
+
+    _band(ws, 10, 1, 5, "SECTION 1  —  BREAKDOWNS BY MONTH", BLUE)
+    hdr = ["MONTH", "NO. OF BREAKDOWNS", "TOTAL B/D HRS", "AVG HRS / BREAKDOWN", "BREAKDOWN %"]
+    _thead(ws, 11, hdr)
+    # available hours/machine/month from working days
     r = 12
-    for m in sorted(months, key=lambda x: datetime.strptime(x, "%b-%y") if x else datetime.min):
-        n, h = months[m]
-        row = [m, n, round(h, 2), round(h / n, 2) if n else 0]
+    for m in sorted(bdmonths, key=lambda x: datetime.strptime(x, "%b-%y") if x else datetime.min):
+        n, h = bdmonths[m]
+        row = [m, n, round(h, 2), round(h / n, 2) if n else 0, ""]
         for i, v in enumerate(row, 1):
             cell = ws.cell(r, i, v); cell.font = BODY_FONT; cell.alignment = CENTER; cell.border = BORDER
+            if i in (3, 4) and isinstance(v, (int, float)):
+                cell.number_format = "0.0"
+            if (r % 2) == 0:
+                cell.fill = _fill(GREY)
         r += 1
-    if not months:
+    if not bdmonths:
         ws.cell(12, 1, "No breakdowns logged yet.").font = Font(size=9, italic=True, color="808080")
+        r = 13
+
+    r += 1
+    _band(ws, r, 1, 5, "SECTION 2  —  DOWNTIME BY MACHINE", BLUE)
+    _thead(ws, r + 1, ["MAC. NO.", "MACHINE NAME", "BREAKDOWNS", "PM JOBS", "TOTAL DOWNTIME HRS"])
+    rr = r + 2
+    by_asset = {}
+    for a in assets:
+        mine = [e for e in events if e.get("asset_id") == a["id"]]
+        if not mine:
+            continue
+        ss = _summary(mine)
+        by_asset[a["id"]] = (a, ss)
+    for a, ss in sorted(by_asset.values(), key=lambda t: -t[1]["down"]):
+        row = [a.get("code", ""), a.get("name", ""), ss["breakdowns"], ss["pm_jobs"], ss["down"]]
+        for i, v in enumerate(row, 1):
+            cell = ws.cell(rr, i, v); cell.font = BODY_FONT; cell.border = BORDER
+            cell.alignment = LEFT if i == 2 else CENTER
+            if i == 5 and isinstance(v, (int, float)):
+                cell.number_format = "0.0"
+            if (rr % 2) == 0:
+                if cell.fill.patternType is None:
+                    cell.fill = _fill(GREY)
+        rr += 1
+    ws.freeze_panes = "A4"
 
 
-def _card(ws, asset, events):
+# ------------------------------------------------------------------ CARD
+def _card(ws, asset, events, months, holidays):
     code = asset.get("code", ""); name = asset.get("name", "")
-    for i, w in enumerate([7, 13, 26, 10, 10, 10, 30, 12, 24], 1):
-        ws.column_dimensions[get_column_letter(i)].width = w
-    _band(ws, 1, 1, 9, "MACHINE HISTORY CARD", NAVY, Font(size=12, bold=True, color="FFFFFF"))
-    # header block
-    ws.cell(3, 1, "MACHINE NAME").font = LBL_FONT
-    ws.merge_cells("B3:D3"); ws.cell(3, 2, name).font = VAL_FONT
-    ws.cell(3, 5, "MACHINE NUMBER").font = LBL_FONT
-    ws.cell(3, 6, code).font = VAL_FONT
-    ws.cell(3, 7, "CAPACITY").font = LBL_FONT
-    ws.cell(3, 8, asset.get("notes", "") or "").font = VAL_FONT
-    ws.cell(4, 1, "LOCATION").font = LBL_FONT
-    ws.merge_cells("B4:D4"); ws.cell(4, 2, asset.get("location", "") or "").font = VAL_FONT
-    ws.cell(4, 5, "MAKE").font = LBL_FONT
-    ws.cell(4, 6, asset.get("make", "") or "").font = VAL_FONT
-    # summary
+    widths = {"A": 7, "B": 12, "C": 15, "D": 9, "E": 9, "F": 13, "G": 9, "H": 9, "I": 9,
+              "J": 18, "K": 9, "L": 9, "M": 11, "N": 26, "O": 20, "P": 5, "Q": 2,
+              "R": 11, "S": 10, "T": 11, "U": 10, "V": 11, "W": 10, "X": 12, "Y": 10}
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+    # ---- title + doc control ----
+    _band(ws, 1, 1, 12, "MACHINE HISTORY CARD  /  BREAKDOWN & MAINTENANCE RECORD", NAVY, TITLE_FONT, height=24)
+    for col, txt in ((13, "BSCQMS-PRD-004/1"), (14, "REVISION : 0"), (15, "DTD 01-Jul-25")):
+        c = ws.cell(1, col, txt); c.fill = _fill(DOCGREY); c.font = DOC_FONT; c.alignment = CENTER; c.border = BORDER
+    # ---- identity block (rows 3-4) ----
+    ws.row_dimensions[3].height = 30; ws.row_dimensions[4].height = 30
+
+    def idlabel(row, col, text):
+        c = ws.cell(row, col, text); c.font = IDLBL_FONT; c.alignment = LEFT
+
+    idlabel(3, 1, "MACHINE NAME")
+    ws.merge_cells("B3:E3"); nc = ws.cell(3, 2, name); nc.font = NAME_FONT; nc.alignment = LEFT
+    idlabel(3, 6, "MACHINE NUMBER")
+    gc = ws.cell(3, 7, code); gc.fill = _fill(LIGHTBLUE); gc.font = CHIP_FONT; gc.alignment = CENTER; gc.border = BORDER
+    idlabel(3, 9, "MOTOR CAPACITY")
+    ws.merge_cells("J3:L3"); mc = ws.cell(3, 10, ""); mc.fill = _fill(YELLOW); mc.border = BORDER
+    idlabel(3, 13, "MACHINE CAPACITY")
+    ws.merge_cells("N3:O3"); cc = ws.cell(3, 14, asset.get("notes", "") or ""); cc.fill = _fill(YELLOW); cc.border = BORDER; cc.alignment = LEFT
+    idlabel(4, 1, "MONTH / YEAR OF MFG.")
+    ws.merge_cells("B4:E4"); ws.cell(4, 2, "").fill = _fill(YELLOW); ws.cell(4, 2).border = BORDER
+    idlabel(4, 6, "MAKE")
+    ws.merge_cells("G4:H4"); ws.cell(4, 7, asset.get("make", "") or "").font = VAL_FONT; ws.cell(4, 7).alignment = LEFT
+    idlabel(4, 9, "SHIFT")
+    ws.merge_cells("J4:L4"); ws.cell(4, 10, "Single shift").font = VAL_FONT; ws.cell(4, 10).alignment = LEFT
+    idlabel(4, 13, "LOCATION")
+    ws.merge_cells("N4:O4"); ws.cell(4, 14, asset.get("location", "") or "").font = VAL_FONT; ws.cell(4, 14).alignment = LEFT
+
+    # ---- analysis band + KPI tiles ----
     mine = [e for e in events if e.get("asset_id") == asset["id"]]
     s = _summary(mine)
-    _band(ws, 6, 1, 9, "BREAKDOWN & MAINTENANCE SUMMARY", NAVY2)
-    _stat_grid(ws, 7, [("TOTAL BREAKDOWNS", s["breakdowns"]), ("TOTAL B/D HOURS", s["bd_hrs"]),
-                       ("PM JOBS", s["pm_jobs"]), ("PM HOURS", s["pm_hrs"])])
-    last = max((e["dt"] for e in mine), default=None)
-    _stat_grid(ws, 10, [("TOTAL DOWNTIME HRS", s["down"]),
-                        ("LAST JOB LOGGED", last.strftime("%d-%b-%y") if last else "—"),
-                        ("", ""), ("", "")])
-    # record log
-    _band(ws, 13, 1, 9, "RECORD LOG FOR THIS MACHINE", NAVY)
-    cols = ["SI.NO", "DATE", "DESCRIPTION OF PROBLEM / WORK", "FROM", "TO", "TOTAL HRS",
-            "CORRECTIVE ACTION TAKEN", "STATUS", "CATEGORY"]
-    for i, c in enumerate(cols, 1):
-        cell = ws.cell(14, i, c); cell.fill = _fill(GREY); cell.font = LBL_FONT; cell.alignment = CENTER; cell.border = BORDER
-    r = 15
+    trend = _month_trend(mine, months, holidays)
+    _band(ws, 6, 1, 15, "BREAKDOWN & MAINTENANCE ANALYSIS   (calculated live from this machine's log)", BLUE, height=17)
+    groups5 = [(1, 3), (4, 3), (7, 3), (10, 3), (13, 3)]
+    ws.row_dimensions[7].height = 24; ws.row_dimensions[8].height = 30
+    _tiles(ws, 7, ["TOTAL BREAKDOWNS", "TOTAL B/D HOURS", "SCHED. PM JOBS", "UNSCHED. PM JOBS", "PM HOURS"],
+           [s["breakdowns"], s["bd_hrs"], s["sched_pm"], s["unsched_pm"], s["pm_hrs"]], groups5, nf="0.0")
+    # worst month by downtime
+    worst_m = "-"
+    if trend:
+        wm = max(trend, key=lambda t: t["down"])
+        if wm["down"] > 0:
+            worst_m = wm["month"]
+    active_pcts = [t["pct"] for t in trend if t["down"] > 0]
+    avg_pct = (sum(active_pcts) / len(active_pcts)) if active_pcts else 0
+    ws.row_dimensions[9].height = 24; ws.row_dimensions[10].height = 22
+    _tiles(ws, 9, ["TOTAL DOWNTIME HRS", "AVG HRS / BREAKDOWN", "AVG B/D % (active mths)", "WORST MONTH", "LAST JOB LOGGED"],
+           [s["down"], s["avg_hrs_bd"], avg_pct, worst_m,
+            s["last"].strftime("%d-%b-%y") if s["last"] else "-"], groups5, nf="0.0")
+    # fix number formats for the pct / text tiles on row 10
+    ws.cell(10, 7).number_format = "0.0%"   # AVG B/D %
+
+    # ---- monthly trend table (right pane, cols R..Y) ----
+    _band(ws, 7, 18, 25, f"MONTHLY TREND  —  {code}", BLUE)
+    thdr = ["MONTH", "WORKING DAYS", "AVAILABLE HRS", "B/D COUNT", "TOTAL B/D HRS",
+            "PM HRS", "TOTAL DOWNTIME HRS", "B/D %"]
+    _thead(ws, 8, thdr, start=18)
+    tr = 9
+    tot = {"wdays": 0, "avail": 0, "bd_cnt": 0, "bd_hrs": 0.0, "pm_hrs": 0.0, "down": 0.0}
+    for t in trend:
+        vals = [t["month"], t["wdays"], t["avail"], t["bd_cnt"], t["bd_hrs"], t["pm_hrs"], t["down"], t["pct"]]
+        for j, v in enumerate(vals):
+            cell = ws.cell(tr, 18 + j, v); cell.font = BODY_FONT; cell.alignment = CENTER; cell.border = BORDER
+            cell.fill = _fill(GREY)
+            if j in (4, 5, 6):
+                cell.number_format = "0.0"
+            if j == 7:
+                cell.number_format = "0.0%"
+        if t["down"] > 0:
+            tot["wdays"] += t["wdays"]; tot["avail"] += t["avail"]
+        tot["bd_cnt"] += t["bd_cnt"]; tot["bd_hrs"] += t["bd_hrs"]
+        tot["pm_hrs"] += t["pm_hrs"]; tot["down"] += t["down"]
+        tr += 1
+    # TOTAL row
+    tc = ws.cell(tr, 18, "TOTAL"); tc.fill = _fill(ORANGE); tc.font = TOTAL_FONT; tc.alignment = CENTER; tc.border = BORDER
+    tpct = (tot["down"] / tot["avail"]) if tot["avail"] else 0
+    totvals = [tot["wdays"], tot["avail"], tot["bd_cnt"], round(tot["bd_hrs"], 2),
+               round(tot["pm_hrs"], 2), round(tot["down"], 2), tpct]
+    for j, v in enumerate(totvals):
+        cell = ws.cell(tr, 19 + j, v); cell.fill = _fill(GREY); cell.font = TOTVAL_FONT; cell.alignment = CENTER; cell.border = BORDER
+        if j in (3, 4, 5):
+            cell.number_format = "0.0"
+        if j == 6:
+            cell.number_format = "0.0%"
+
+    # ---- record log (left pane) ----
+    _band(ws, 12, 1, 15, "RECORD LOG FOR THIS MACHINE   —   every job and breakdown on this machine", BLUE, height=18)
+    rcols = [(1, 1, "SI.NO"), (2, 1, "DATE"), (3, 4, "BREAKDOWN / MAINTENANCE DETAILS"),
+             (7, 1, "FROM"), (8, 1, "TO"), (9, 1, "TOTAL HRS"),
+             (10, 3, "CORRECTIVE ACTION TAKEN"), (13, 1, "STATUS"),
+             (14, 1, "CATEGORY"), (15, 1, "ATTENDED BY")]
+    for c0, span, text in rcols:
+        if span > 1:
+            ws.merge_cells(start_row=13, start_column=c0, end_row=13, end_column=c0 + span - 1)
+        cell = ws.cell(13, c0, text); cell.fill = _fill(NAVY); cell.font = HEAD_FONT; cell.alignment = CENTER; cell.border = BORDER
+    r = 14
     for n, e in enumerate(mine, 1):
-        row = [n, _datepart(e["dt"]), e["desc"], e["start"], e["end"],
-               e["hrs"] if e["hrs"] is not None else "", e["action"], e["status"], e["category"]]
-        for i, v in enumerate(row, 1):
-            cell = ws.cell(r, i, v); cell.font = BODY_FONT; cell.border = BORDER
-            cell.alignment = CENTER if i in (1, 2, 4, 5, 6, 8) else LEFT
-            if i == 2 and isinstance(v, date):
+        shade = ((r - 14) % 2 == 1)
+        cells = {
+            1: n, 2: _datepart(e["dt"]), 3: e["desc"], 7: e["start"], 8: e["end"],
+            9: (e["hrs"] if e["hrs"] is not None else ""), 10: e["action"],
+            13: e["status"], 14: e["category"], 15: e["by"],
+        }
+        for c0, span, _t in rcols:
+            if span > 1:
+                ws.merge_cells(start_row=r, start_column=c0, end_row=r, end_column=c0 + span - 1)
+            v = cells.get(c0, "")
+            cell = ws.cell(r, c0, v); cell.font = BODY_FONT; cell.border = BORDER
+            cell.alignment = CENTER if c0 in (1, 2, 7, 8, 9, 13) else LEFT
+            if c0 == 2 and isinstance(v, date):
                 cell.number_format = "dd-mmm-yy"
+            if c0 == 9 and isinstance(v, (int, float)):
+                cell.number_format = "0.0"
+            if shade and cell.fill.patternType is None:
+                cell.fill = _fill(GREY)
+        # fill the hidden merged cells' border/shade across the span
+        for c0, span, _t in rcols:
+            if span > 1:
+                for cc in range(c0 + 1, c0 + span):
+                    bcell = ws.cell(r, cc); bcell.border = BORDER
+                    if shade and bcell.fill.patternType is None:
+                        bcell.fill = _fill(GREY)
         if e["is_breakdown"]:
-            ws.cell(r, 9).fill = _fill(YELLOW)
+            ws.cell(r, 14).fill = _fill(YELLOW)
         r += 1
     if not mine:
-        ws.cell(15, 1, "No jobs logged for this machine yet.").font = Font(size=9, italic=True, color="808080")
-    ws.freeze_panes = "A15"
+        ws.cell(14, 1, "No jobs logged for this machine yet.").font = Font(size=9, italic=True, color="808080")
+    ws.freeze_panes = "A14"
 
 
+# ------------------------------------------------------------------ Machines / Calendar / Lists
 def _machines_sheet(ws, assets, events):
-    ws.column_dimensions["A"].width = 12
-    ws.column_dimensions["B"].width = 34
-    ws.column_dimensions["C"].width = 30
-    ws.column_dimensions["D"].width = 12
-    ws.column_dimensions["E"].width = 10
-    _band(ws, 1, 1, 5, "MACHINE MASTER", NAVY)
-    hdr = ["MAC. NO.", "MACHINE NAME", "HISTORY CARD SHEET", "IN SERVICE?", "RECORDS"]
-    for i, h in enumerate(hdr, 1):
-        cell = ws.cell(2, i, h); cell.fill = _fill(GREY); cell.font = LBL_FONT; cell.alignment = CENTER; cell.border = BORDER
+    for col, w in [("A", 12), ("B", 34), ("C", 30), ("D", 12), ("E", 10)]:
+        ws.column_dimensions[col].width = w
+    _band(ws, 1, 1, 5, "MACHINE MASTER", NAVY, TITLE_FONT, height=22)
+    _thead(ws, 2, ["MAC. NO.", "MACHINE NAME", "HISTORY CARD SHEET", "IN SERVICE?", "RECORDS"])
     counts = defaultdict(int)
     for e in events:
         counts[e.get("asset_id")] += 1
@@ -357,23 +576,69 @@ def _machines_sheet(ws, assets, events):
                "Yes" if a.get("active", True) else "No", counts.get(a["id"], 0)]
         for i, v in enumerate(row, 1):
             cell = ws.cell(r, i, v); cell.font = BODY_FONT; cell.border = BORDER
-            cell.alignment = LEFT if i == 2 else CENTER
+            cell.alignment = LEFT if i in (2, 3) else CENTER
+            if (r % 2) == 0:
+                cell.fill = _fill(GREY)
         r += 1
 
 
+def _calendar_sheet(ws, months, holidays):
+    for col, w in [("A", 12), ("B", 14), ("C", 14), ("D", 20), ("E", 36)]:
+        ws.column_dimensions[col].width = w
+    _band(ws, 1, 1, 5, "PLANT CALENDAR  —  working days & available hours", NAVY, TITLE_FONT, height=22)
+    ws.cell(2, 1, "Single shift. Working day = any day except Sundays and holidays. Available hrs/machine = working days x shift hours.").font = Font(size=8, italic=True, color="808080")
+    ws.cell(4, 1, "SHIFT HOURS PER WORKING DAY").font = LBL_FONT
+    ws.cell(4, 3, SHIFT_HRS).font = VAL_FONT
+    _thead(ws, 6, ["MONTH", "MONTH START", "WORKING DAYS", "AVAILABLE HRS / MACHINE", "SOURCE OF WORKING DAYS"])
+    r = 7
+    for d0, label in months:
+        wd = _working_days(d0.year, d0.month, holidays)
+        row = [label, d0, wd, wd * SHIFT_HRS, "Calculated (days − Sundays − holidays)"]
+        for i, v in enumerate(row, 1):
+            cell = ws.cell(r, i, v); cell.font = BODY_FONT; cell.border = BORDER
+            cell.alignment = LEFT if i == 5 else CENTER
+            if i == 2 and isinstance(v, date):
+                cell.number_format = "dd-mmm-yy"
+            if (r % 2) == 0:
+                cell.fill = _fill(GREY)
+        r += 1
+
+
+def _lists_sheet(ws, assets, employees):
+    for col, w in [("A", 14), ("B", 36), ("C", 26), ("D", 16)]:
+        ws.column_dimensions[col].width = w
+    _band(ws, 1, 1, 4, "DROPDOWN SOURCE LISTS", NAVY, TITLE_FONT, height=22)
+    _thead(ws, 3, ["MAC. NO.", "CATEGORY", "ATTENDED BY", "STATUS"])
+    cats = [CAT_BD, CAT_SCHED, CAT_UNSCHED]
+    stats = ["Completed", "Not Completed", "Pending"]
+    names = [e.get("name") for e in employees if e.get("name")]
+    codes = [a.get("code", "") for a in assets]
+    maxr = max(len(codes), len(cats), len(names), len(stats))
+    for i in range(maxr):
+        vals = [codes[i] if i < len(codes) else "",
+                cats[i] if i < len(cats) else "",
+                names[i] if i < len(names) else "",
+                stats[i] if i < len(stats) else ""]
+        for j, v in enumerate(vals, 1):
+            cell = ws.cell(4 + i, j, v); cell.font = BODY_FONT; cell.border = BORDER; cell.alignment = LEFT
+
+
 def _readme(ws):
-    ws.column_dimensions["A"].width = 110
-    _band(ws, 1, 1, 1, "MAINTENANCE LOG / MACHINE HISTORY CARD", NAVY, Font(size=12, bold=True, color="FFFFFF"))
+    ws.column_dimensions["A"].width = 112
+    _band(ws, 1, 1, 1, "MAINTENANCE LOG  /  MACHINE HISTORY CARD", NAVY, TITLE_FONT, height=24)
     lines = [
         "",
         "This workbook is generated automatically every day by the Bharat Steel QMS maintenance module",
         "(qms.bharatsteels.in) and saved to OneDrive. Do not type into it by hand — your edits will be",
         "overwritten on the next daily refresh.",
         "",
+        "DASHBOARD  — live totals, breakdowns-by-month and downtime-by-machine.",
         "LOG        — every completed maintenance job and breakdown, newest data appended each day.",
-        "DASHBOARD  — live totals and a breakdown-by-month table.",
-        "Per machine— one 'Machine History Card' sheet per machine, with its own summary and record log.",
+        "Per machine— one 'Machine History Card' sheet: identity, KPI tiles, a monthly-trend table and the",
+        "             full record log for that machine.",
         "Machines   — the machine master with a record count for each.",
+        "Calendar   — working days and available hours per month (drives the trend table).",
+        "Lists      — dropdown source lists (machines, categories, technicians, status).",
         "",
         "Source of truth: the maintenance database. To add a record, complete the job in the app",
         "(Maintenance Board → Complete, or a Work Order) — it will appear here on the next refresh.",
@@ -389,10 +654,11 @@ def build(logs, breakdowns, assets, employees, holidays=None) -> bytes:
     breakdowns = [dict(b) for b in breakdowns]
     employees = [dict(e) for e in employees]
     events = _events(logs, breakdowns, assets, employees, holidays)
+    months = _months_span(events)
 
     wb = openpyxl.Workbook()
     _readme(wb.active); wb.active.title = "README"
-    _dashboard(wb.create_sheet("DASHBOARD"), events)
+    _dashboard(wb.create_sheet("DASHBOARD"), events, assets)
     _log_sheet(wb.create_sheet("LOG"), events)
     used = set()
     for a in sorted(assets, key=lambda x: str(x.get("code") or "")):
@@ -401,8 +667,10 @@ def build(logs, breakdowns, assets, employees, holidays=None) -> bytes:
         while nm in used:
             nm = f"{base[:28]}-{k}"; k += 1
         used.add(nm)
-        _card(wb.create_sheet(nm), a, events)
+        _card(wb.create_sheet(nm), a, events, months, holidays)
     _machines_sheet(wb.create_sheet("Machines"), assets, events)
+    _calendar_sheet(wb.create_sheet("Calendar"), months, holidays)
+    _lists_sheet(wb.create_sheet("Lists"), assets, employees)
 
     bio = io.BytesIO()
     wb.save(bio)
