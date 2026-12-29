@@ -219,7 +219,7 @@ async def _match():
         except Exception:
             return not str(v or "").strip()
 
-    plan, used = {}, set()
+    plan, used, details = {}, set(), []
     stats = {"pdfs_scanned": len(recs), "pdfs_with_measurements": 0, "pdfs_without_measurements": 0,
              "read_errors": 0, "matched": 0, "matched_but_log_already_has_data": 0, "unmatched": 0}
     unmatched, per_month = [], {}
@@ -258,6 +258,10 @@ async def _match():
         stats["matched"] += 1; pm["to_fill"] += 1
         g = r["groups"] if isinstance(r["groups"], list) else json.loads(r["groups"] or "[]")
         plan[i] = g
+        details.append({"log_row": i + 2, "log_coil": xlsxlog.cell(rows[i], hmap, "Coil Number"),
+                        "log_date": xlsxlog.date_part(xlsxlog.cell(rows[i], hmap, "Date")),
+                        "pdf": r["path"], "pdf_sheets": r["nsheets"]})
+    stats["_details"] = details
     return tok, iid, cg_idx, plan, stats, dict(sorted(per_month.items())), unmatched
 
 
