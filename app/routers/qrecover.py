@@ -588,14 +588,14 @@ FIND_COILS = [
 
 
 @router.get("/find")
-async def find_reports(token: str = Query(""), days: int = Query(7)):
+async def find_reports(token: str = Query(""), days: int = Query(7), i: int = Query(-1)):
     _auth(token)
     from datetime import date as _d, timedelta as _td
     from pypdf import PdfReader
     tok = await graph.get_token()
     root = f"{ONEDRIVE_BASE}/Quality/PDF"
     out = []
-    for d0, toks in FIND_COILS:
+    for d0, toks in (FIND_COILS if i < 0 else FIND_COILS[i:i + 1]):
         base = _d.fromisoformat(d0)
         hits, checked = [], 0
         for k in range(-1, days + 1):
