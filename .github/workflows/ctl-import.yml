@@ -1,0 +1,38 @@
+name: CTL missing inspections import
+
+# step=preview  compare Quality/CTL_Missing_Rows_Import.json with Quality_Log.xlsx (no changes)
+# step=apply    append the new rows to Quality_Log.xlsx
+# step=pdfs     build the PDF report of every imported row
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'preview | apply | pdfs'
+        default: 'preview'
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Run
+        env:
+          BASE: https://qms.bharatsteels.in/quality/admin/recover/import
+          TOK: BSC%40123
+        run: |
+          S="${{ inputs.step }}"
+          if [ "$S" = "pdfs" ]; then
+            skip=0
+            while :; do
+              r=$(curl -sS --max-time 280 "$BASE?token=$TOK&step=pdfs&skip=$skip&limit=10" || echo '{}')
+              echo "$r" | jq -c '{saved,errors,remaining}' || echo "$r" | head -c 400
+              rem=$(echo "$r" | jq -r '.remaining // -1')
+              [ "$rem" = "0" ] && break
+              [ "$rem" = "-1" ] && { echo "stopped"; break; }
+              skip=$((skip+10))
+            done
+          elif [ "$S" = "apply" ]; then
+            curl -sS --max-time 280 "$BASE?token=$TOK&step=apply&confirm=yes" | jq 'del(.existing_sample)'
+          else
+            curl -sS --max-time 280 "$BASE?token=$TOK&step=preview" | jq .
+          fi

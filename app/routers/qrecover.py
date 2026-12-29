@@ -298,3 +298,94 @@ async def apply(token: str = Query(""), confirm: str = Query("")):
         await graph.update_range(tok, iid, sheet, f"{col}{top + b0}:{col}{top + b0 + len(block) - 1}", block)
         written += len(idx)
     return JSONResponse({"ok": True, "rows_written": written, "column": col, **stats})
+
+
+# ---------------------------------------------------------------------------
+# Import of the manually rebuilt CTL inspection records (Dec 2026).
+# Source: Quality/CTL_Missing_Rows_Import.json on OneDrive — a list of rows keyed by the
+# Quality_Log headers (blank cells omitted). Steps:
+#   preview  -> which rows are new vs already in the log, and which PDFs already exist
+#   apply    -> append the new rows to the QualityLog table (&confirm=yes)
+#   pdfs     -> (re)build the PDF of every imported row, paged with skip/limit
+IMPORT_JSON = f"{ONEDRIVE_BASE}/Quality/CTL_Missing_Rows_Import.json"
+
+
+async def _import_rows(tok):
+    txt = await graph.read_text(tok, IMPORT_JSON)
+    if not txt:
+        raise HTTPException(404, f"{IMPORT_JSON} not found")
+    return json.loads(txt)
+
+
+def _imp_key(fn, coil, d):
+    return _norm(fn), (_norm(coil), str(d or "")[:10])
+
+
+@router.get("/import")
+async def import_rows(token: str = Query(""), step: str = Query("preview"), confirm: str = Query(""),
+                      skip: int = Query(0), limit: int = Query(10)):
+    _auth(token)
+    from . import quality as Q
+    from .. import odsync
+    from ..pdfgen import build_quality_pdf
+    tok = await graph.get_token()
+    data = await _import_rows(tok)
+    if step == "pdfs":
+        hdr = Q.quality_headers()
+        hmap = xlsxlog.header_map(hdr)
+        root = f"{ONEDRIVE_BASE}/Quality/PDF"
+        done, errs = [], []
+        for i, rec in enumerate(data[skip:skip + limit], start=skip):
+            row = [rec.get(h, "") for h in hdr]
+            payload = Q._qlog_payload(row, hmap)
+            mc = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", rec.get("Machine No", ""))) or "CTL"
+            path = f"{root}/{odsync.date_folder(rec.get('Date'))}/{mc}/{rec['File Name']}.pdf"
+            try:
+                pdf = build_quality_pdf(payload, f"M{i + 1}", Q.MP_SPEC)
+                await graph.upload_file(tok, path, pdf, "application/pdf")
+                done.append(path.split("/PDF/", 1)[1])
+            except Exception as e:
+                errs.append({"file": rec.get("File Name"), "error": f"{type(e).__name__}: {str(e)[:200]}"})
+        nxt = skip + limit
+        return JSONResponse({"ok": not errs, "total": len(data), "saved": len(done), "errors": errs,
+                             "files": done, "remaining": max(0, len(data) - nxt)})
+
+    iid = await graph.get_item_id(tok, Q.QUALITY_XLSX)
+    cols, rows = await graph.read_table(tok, iid, Q.QUALITY_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    have_fn, have_cd = {}, {}
+    for i, r in enumerate(rows):
+        fn, cd = _imp_key(xlsxlog.cell(r, hmap, "File Name"), xlsxlog.cell(r, hmap, "Coil Number"),
+                          xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date")))
+        if fn:
+            have_fn.setdefault(fn, i)
+        have_cd.setdefault(cd, i)
+    new, existing = [], []
+    for rec in data:
+        fn, cd = _imp_key(rec.get("File Name"), rec.get("Coil Number"), rec.get("Date"))
+        i = have_fn.get(fn, have_cd.get(cd))
+        if i is None:
+            new.append(rec)
+        else:
+            r = rows[i]
+            existing.append({"file": rec.get("File Name"), "log_row": i + 2,
+                             "log_has_measurements": xlsxlog.cell(r, hmap, "Cut Groups") not in ("", "[]"),
+                             "log_first_bit": xlsxlog.cell(r, hmap, "First Bit"),
+                             "log_last_bit": xlsxlog.cell(r, hmap, "Last Bit")})
+    out = {"ok": True, "import_rows": len(data), "log_rows": len(rows), "new_rows": len(new),
+           "already_in_log": len(existing), "existing_sample": existing[:40]}
+    if step == "apply":
+        if confirm != "yes":
+            raise HTTPException(400, "add &confirm=yes")
+        width = len(cols)
+        vals = []
+        for rec in new:
+            row = [""] * width
+            for k, v in rec.items():
+                j = hmap.get(k.strip().lower())
+                if j is not None:
+                    row[j] = v
+            vals.append(row)
+        await graph.add_table_rows(tok, iid, Q.QUALITY_TABLE, vals)
+        out["appended"] = len(vals)
+    return JSONResponse(out)
