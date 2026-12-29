@@ -7940,7 +7940,7 @@ async def import_history(token: str = Query(default=""),
         problem = (row.get("problem") or "").strip()
         action = (row.get("action") or "").strip()
 
-        if "scheduled preventive" in cat:
+        if cat.strip().startswith("scheduled preventive"):
             ex = await db.fetchrow(
                 "SELECT id FROM maint_logs WHERE asset_id=$1 AND done_at::date=$2 "
                 "AND COALESCE(remarks,'')=$3", aid, d, action)
