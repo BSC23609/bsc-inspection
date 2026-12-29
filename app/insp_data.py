@@ -87,7 +87,8 @@ def coil_tokens(coil_no) -> set[str]:
     whole = norm(raw)
     if len(whole) >= 4:
         toks.add(whole)
-    for part in re.split(r"[/]", raw):
+    # parts are split on "/" (and on spaces between two number blocks, e.g. "2659587 1460653")
+    for part in re.split(r"/|(?<=\d)\s+(?=\d)", raw):
         part = part.strip()
         if not part:
             continue
