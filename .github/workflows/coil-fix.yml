@@ -1,0 +1,16 @@
+name: CTL log coil-number corrections
+
+on:
+  workflow_dispatch:
+    inputs:
+      step:
+        description: 'preview | apply'
+        default: 'preview'
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Run
+        run: curl -sS --max-time 290 "https://qms.bharatsteels.in/quality/admin/recover/fixcoil?token=BSC%40123&step=${{ inputs.step }}" | jq .

@@ -389,3 +389,88 @@ async def import_rows(token: str = Query(""), step: str = Query("preview"), conf
         await graph.add_table_rows(tok, iid, Q.QUALITY_TABLE, vals)
         out["appended"] = len(vals)
     return JSONResponse(out)
+
+
+# ---------------------------------------------------------------------------
+# Coil-number corrections (Dec 2026): log rows saved under a mistyped coil number.
+# Each entry: (date, coil number as typed in the log, SAP coil number to use).
+COIL_FIXES = [
+    ("2026-03-21", "BSC", "D100888202"),
+    ("2026-03-28", "NE119612", "NE119611"),
+    ("2026-03-30", "Ne0931689", "NE093169"),
+    ("2026-04-10", "D202286205", "D200286204"),
+    ("2026-05-02", "26547114", "26547113"),
+    ("2026-07-04", "NF093283", "NE093283"),
+    ("2026-07-23", "D103169204", "D103164204"),
+    ("2026-07-29", "NF016701", "NF016707"),
+    ("2026-12-01", "C26419204", "C264190204"),
+    ("2026-12-03", "2206048201", "D206048201"),
+    ("2026-12-07", "26368324", "26368334"),
+    ("2026-12-23", "NF088559", "NF088959"),
+]
+# batch numbers that carry the same typo
+BATCH_FIXES = {"D202286204": "D200286204"}
+
+
+@router.get("/fixcoil")
+async def fix_coil(token: str = Query(""), step: str = Query("preview")):
+    _auth(token)
+    from . import quality as Q
+    from .. import odsync
+    from ..pdfgen import build_quality_pdf
+    tok = await graph.get_token()
+    iid = await graph.get_item_id(tok, Q.QUALITY_XLSX)
+    cols, rows = await graph.read_table(tok, iid, Q.QUALITY_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    ci, bi, fi = hmap["coil number"], hmap["batch number"], hmap["file name"]
+    out = []
+    for d, old, new in COIL_FIXES:
+        hits = [i for i, r in enumerate(rows)
+                if xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date")) == d
+                and _norm(xlsxlog.cell_at(r, ci)) == _norm(old)]
+        dbrows = await db.fetch(
+            "SELECT id, coil_number, batch_number, machine_name, log_date, payload FROM quality_inspection "
+            "WHERE log_date=$1 AND lower(coil_number)=lower($2)", datetime.strptime(d, "%Y-%m-%d").date(), old)
+        rec = {"date": d, "old": old, "new": new, "log_rows": [i + 2 for i in hits],
+               "db_ids": [r["id"] for r in dbrows]}
+        if step == "apply":
+            done = []
+            for i in hits:
+                r = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+                r = ["" if v is None else v for v in r]
+                old_fn = str(r[fi] or "")
+                r[ci] = new
+                b = str(r[bi] or "")
+                if _norm(b) == _norm(old) or b in BATCH_FIXES:
+                    r[bi] = BATCH_FIXES.get(b, new)
+                new_fn = f"{new}_({d[8:10]}-{d[5:7]}-{d[0:4]})_CTL_Inspection"
+                r[fi] = new_fn
+                await graph.update_table_row(tok, iid, Q.QUALITY_TABLE, i, r)
+                mc = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", xlsxlog.cell(r, hmap, "Machine No"))) or "CTL"
+                base = f"{ONEDRIVE_BASE}/Quality/PDF/{odsync.date_folder(d)}/{mc}"
+                payload = Q._qlog_payload(r, hmap)
+                pdf = build_quality_pdf(payload, f"L{i + 2}", Q.MP_SPEC)
+                await graph.upload_file(tok, f"{base}/{new_fn}.pdf", pdf, "application/pdf")
+                removed = False
+                if old_fn and _norm(old_fn) != _norm(new_fn):
+                    oid = await graph.get_item_id(tok, f"{base}/{old_fn.removesuffix('.pdf')}.pdf")
+                    if oid:
+                        removed = await graph.delete_item(tok, oid)   # goes to the OneDrive recycle bin
+                done.append({"log_row": i + 2, "pdf": f"{odsync.date_folder(d)}/{mc}/{new_fn}.pdf",
+                             "old_pdf_removed": removed})
+            for r in dbrows:
+                p = r["payload"]
+                p = json.loads(p) if isinstance(p, str) else dict(p or {})
+                p["coil_number"] = new
+                nb = r["batch_number"]
+                if _norm(nb) == _norm(old) or nb in BATCH_FIXES:
+                    nb = BATCH_FIXES.get(nb, new); p["batch_number"] = nb
+                await db.execute("UPDATE quality_inspection SET coil_number=$1, batch_number=$2, payload=$3, "
+                                 "updated_at=now() WHERE id=$4", new, nb, json.dumps(p), r["id"])
+                s = {"coil_number": new, "batch_number": nb, "machine_name": r["machine_name"],
+                     "log_date": r["log_date"]}
+                path = await Q._save_quality_pdf(p, r["id"], s, tok, strict=True)
+                done.append({"db_id": r["id"], "pdf": path})
+            rec["done"] = done
+        out.append(rec)
+    return JSONResponse({"ok": True, "step": step, "fixes": out})
