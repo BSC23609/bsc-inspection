@@ -446,6 +446,8 @@ async def fix_coil(token: str = Query(""), step: str = Query("preview")):
                 new_fn = f"{new}_({d[8:10]}-{d[5:7]}-{d[0:4]})_CTL_Inspection"
                 r[fi] = new_fn
                 await graph.update_table_row(tok, iid, Q.QUALITY_TABLE, i, r)
+                if dbrows:      # app-entered inspection: its PDF is the DB one, rebuilt below
+                    done.append({"log_row": i + 2, "log_updated": True}); continue
                 mc = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", xlsxlog.cell(r, hmap, "Machine No"))) or "CTL"
                 base = f"{ONEDRIVE_BASE}/Quality/PDF/{odsync.date_folder(d)}/{mc}"
                 payload = Q._qlog_payload(r, hmap)
@@ -470,7 +472,15 @@ async def fix_coil(token: str = Query(""), step: str = Query("preview")):
                 s = {"coil_number": new, "batch_number": nb, "machine_name": r["machine_name"],
                      "log_date": r["log_date"]}
                 path = await Q._save_quality_pdf(p, r["id"], s, tok, strict=True)
-                done.append({"db_id": r["id"], "pdf": path})
+                mcd = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", str(r["machine_name"] or ""))) or "CTL"
+                oldp = (f"{ONEDRIVE_BASE}/Quality/PDF/{odsync.month_date(r['log_date'])}/{mcd}/"
+                        f"{Q._safe(old)}_({r['log_date']:%d-%m-%Y})_CTL_Inspection_{r['id']}.pdf")
+                removed = False
+                if oldp != path:
+                    oid = await graph.get_item_id(tok, oldp)
+                    if oid:
+                        removed = await graph.delete_item(tok, oid)
+                done.append({"db_id": r["id"], "pdf": path, "old_pdf_removed": removed})
             rec["done"] = done
         out.append(rec)
     return JSONResponse({"ok": True, "step": step, "fixes": out})
