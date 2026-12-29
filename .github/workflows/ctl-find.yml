@@ -1,0 +1,13 @@
+name: CTL report search (read-only)
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Search
+        run: |
+          for i in $(seq 0 11); do
+            curl -sS --max-time 295 "https://qms.bharatsteels.in/quality/admin/recover/find?token=BSC%40123&days=7&i=$i" | jq -c '.results[]? // .' || echo "i=$i failed"
+          done
