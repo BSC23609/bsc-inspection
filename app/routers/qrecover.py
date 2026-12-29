@@ -572,3 +572,52 @@ async def link_originals(token: str = Query(""), step: str = Query("preview")):
             item["done"] = action
         out.append(item)
     return JSONResponse({"ok": True, "step": step, "items": out})
+
+
+# ---------------------------------------------------------------------------
+# Read-only search: look for any CTL report (file name or PDF text) for given coils
+# within a few days of their CTL date, across the month folders (Mon-YYYY/<date>/<machine>).
+FIND_COILS = [
+    ("2026-03-16", ["NE119612"]), ("2026-04-28", ["CME92440", "JW007914", "V67947"]),
+    ("2026-06-25", ["D103122201", "103122201", "JW009021"]), ("2026-07-25", ["D300034204", "300034204", "JW009572"]),
+    ("2026-09-03", ["NH0912"]), ("2026-10-01", ["A275839", "JW011047"]),
+    ("2026-10-13", ["D205006205", "205006205", "JW011083"]), ("2026-10-28", ["26350735"]),
+    ("2026-12-19", ["NF077106", "2619414", "JW011904"]), ("2026-12-22", ["2601030000", "JW004679"]),
+    ("2026-12-22", ["26368184", "JW011948"]), ("2026-12-23", ["NF077795", "2619678", "JW011911"]),
+]
+
+
+@router.get("/find")
+async def find_reports(token: str = Query(""), days: int = Query(7)):
+    _auth(token)
+    from datetime import date as _d, timedelta as _td
+    from pypdf import PdfReader
+    tok = await graph.get_token()
+    root = f"{ONEDRIVE_BASE}/Quality/PDF"
+    out = []
+    for d0, toks in FIND_COILS:
+        base = _d.fromisoformat(d0)
+        hits, checked = [], 0
+        for k in range(-1, days + 1):
+            dd = base + _td(days=k)
+            for folder in (f"{root}/{dd:%b-%Y}/{dd:%Y-%m-%d}", f"{root}/{dd:%Y-%m-%d}"):
+                try:
+                    files = await graph.list_files_deep(tok, folder, 1)
+                except Exception:
+                    continue
+                for f in files:
+                    if not f["name"].lower().endswith(".pdf"):
+                        continue
+                    checked += 1
+                    nm = _norm(f["name"])
+                    if any(_norm(t) in nm for t in toks):
+                        hits.append({"file": f"{f['parent_path']}/{f['name']}", "by": "name"}); continue
+                    try:
+                        data = await graph.download_item(tok, f["id"])
+                        text = _norm(" ".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages[:1]))
+                    except Exception:
+                        continue
+                    if any(_norm(t) in text for t in toks):
+                        hits.append({"file": f"{f['parent_path']}/{f['name']}", "by": "content"})
+        out.append({"coil": toks[0], "ctl_date": d0, "pdfs_checked": checked, "found": hits})
+    return JSONResponse({"ok": True, "days_after": days, "results": out})
