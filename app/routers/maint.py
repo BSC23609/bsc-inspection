@@ -7890,15 +7890,20 @@ async def import_history(token: str = Query(default=""),
         code = (row.get("code") or "").strip().upper()
         aid = amap.get(code)
         if aid is None:
-            if code == "GENERAL":
+            # machines in the historical file but not in the current master are auto-created
+            # on apply (user-approved): GENERAL (plant-wide) and EB ROOM.
+            AUTO_CREATE = {"GENERAL": "GENERAL / Plant-wide",
+                           "EB ROOM": "EB ROOM / ELECTRICAL PANEL"}
+            if code in AUTO_CREATE:
                 if apply:
                     r = await db.fetchrow(
-                        "INSERT INTO maint_assets (code, name, active) VALUES ($1,$2,true) RETURNING id",
-                        "GENERAL", "GENERAL / Plant-wide")
+                        "INSERT INTO maint_assets (code, name, active) VALUES ($1,$2,true) "
+                        "ON CONFLICT (code) DO UPDATE SET code=EXCLUDED.code RETURNING id",
+                        code, AUTO_CREATE[code])
                     aid = r["id"]
-                amap["GENERAL"] = aid or -1
-                if "GENERAL" not in created_assets:
-                    created_assets.append("GENERAL")
+                amap[code] = aid or -1
+                if code not in created_assets:
+                    created_assets.append(code)
                 if aid is None:
                     continue  # dry run: nowhere to attach yet
             else:
