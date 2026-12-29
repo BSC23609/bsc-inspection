@@ -6,6 +6,9 @@ on:
       step:
         description: 'preview | apply'
         default: 'preview'
+      endpoint:
+        description: 'fixcoil | link-originals'
+        default: 'fixcoil'
 
 jobs:
   run:
@@ -13,4 +16,4 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Run
-        run: curl -sS --max-time 290 "https://qms.bharatsteels.in/quality/admin/recover/fixcoil?token=BSC%40123&step=${{ inputs.step }}" | jq .
+        run: curl -sS --max-time 290 "https://qms.bharatsteels.in/quality/admin/recover/${{ inputs.endpoint || 'fixcoil' }}?token=BSC%40123&step=${{ inputs.step }}" | jq .

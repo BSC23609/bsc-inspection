@@ -488,3 +488,87 @@ async def fix_coil(token: str = Query(""), step: str = Query("preview")):
             rec["done"] = done
         out.append(rec)
     return JSONResponse({"ok": True, "step": step, "fixes": out})
+
+
+# ---------------------------------------------------------------------------
+# Link original inspection PDFs (with measurements) to log rows that were rebuilt from SAP
+# or never got their measurements. (log coil, log date, original report file name)
+ORIGINALS = [
+    ("A273951", "2026-03-23", "JW_007731_(23-03-2026)_CTL_Inspection.pdf"),
+    ("A273967", "2026-04-09", "JW_007797_(28-04-2026)_CTL_Inspection.pdf"),
+    ("NE110211", "2026-04-03", "2601483_(05-05-2026)_CTL_Inspection.pdf"),
+    ("NE111142", "2026-04-04", "2601720_(05-05-2026)_CTL_Inspection.pdf"),
+    ("D104796105", "2026-09-11", "D104796105_(29-09-2026)_CTL_Inspection.pdf"),
+    ("NH0913", "2026-09-16", "S37770_(16-09-2026)_CTL_Inspection.pdf"),
+    ("A275612", "2026-09-17", "A275612_(17-09-2026)_CTL_Inspection.pdf"),
+    ("D204150201", "2026-09-18", "D204150201_(18-09-2026)_CTL_Inspection.pdf"),
+    ("D104398103", "2026-09-18", "104398103_(23-09-2026)_CTL_Inspection.pdf"),
+    ("D204614202", "2026-09-18", "204614202_(26-09-2026)_CTL_Inspection.pdf"),
+    ("561332016940", "2026-09-19", "56317796_(21-09-2026)_CTL_Inspection.pdf"),
+    ("D103842207", "2026-09-23", "D103842207_(24-09-2026)_CTL_Inspection.pdf"),
+    ("D104007109", "2026-09-23", "D104007109_(24-09-2026)_CTL_Inspection.pdf"),
+    ("D103844201", "2026-09-24", "D103844201_(24-09-2026)_CTL_Inspection.pdf"),
+    ("NG9535", "2026-09-24", "NG9535_(24-09-2026)_CTL_Inspection.pdf"),
+    ("NF054688", "2026-09-24", "NF054688_(25-09-2026)_CTL_Inspection.pdf"),
+    ("561332016921", "2026-09-25", "_561330216921_(25-09-2026)_CTL_Inspection.pdf"),
+    ("NF051831", "2026-09-29", "NF051831_(30-09-2026)_CTL_Inspection.pdf"),
+    ("NF036888", "2026-09-30", "NF036888_(30-09-2026)_CTL_Inspection.pdf"),
+    ("NH1780", "2026-09-30", "NH1780_(30-09-2026)_CTL_Inspection.pdf"),
+]
+
+
+@router.get("/link-originals")
+async def link_originals(token: str = Query(""), step: str = Query("preview")):
+    _auth(token)
+    from . import quality as Q
+    from .. import odsync
+    from ..pdfgen import build_quality_pdf
+    tok = await graph.get_token()
+    iid = await graph.get_item_id(tok, Q.QUALITY_XLSX)
+    cols, rows = await graph.read_table(tok, iid, Q.QUALITY_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    ci, cgi, ri, smi = hmap["coil number"], hmap["cut groups"], hmap["remarks"], hmap.get("sheets measured")
+    out = []
+    for coil, d, fname in ORIGINALS:
+        hits = [i for i, r in enumerate(rows) if _norm(xlsxlog.cell_at(r, ci)) == _norm(coil)
+                and xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date")) == d]
+        rec = await db.fetchrow("SELECT path, groups, nsheets FROM quality_recover WHERE file_name=$1 "
+                                "ORDER BY nsheets DESC NULLS LAST LIMIT 1", fname)
+        item = {"coil": coil, "date": d, "original": rec["path"] if rec else None,
+                "sheets": rec["nsheets"] if rec else 0, "log_rows": [i + 2 for i in hits]}
+        if step == "apply" and hits and rec and rec["nsheets"]:
+            i = hits[0]
+            r = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+            r = ["" if v is None else v for v in r]
+            groups = rec["groups"] if isinstance(rec["groups"], list) else json.loads(rec["groups"] or "[]")
+            rebuilt = "rebuilt from SAP" in str(r[ri])
+            r[cgi] = json.dumps(groups)
+            if smi is not None:
+                r[smi] = str(rec["nsheets"])
+            orig_name = rec["path"].rsplit("/", 1)[-1]
+            if rebuilt:
+                rest = str(r[ri]).split(".", 1)[1].strip() if "." in str(r[ri]) else ""
+                r[ri] = (f"Inspection report on file: {orig_name}. Coil details from SAP production entry. "
+                         + rest).strip()
+            await graph.update_table_row(tok, iid, Q.QUALITY_TABLE, i, r)
+            mc = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", xlsxlog.cell(r, hmap, "Machine No"))) or "CTL"
+            gen = f"{ONEDRIVE_BASE}/Quality/PDF/{odsync.date_folder(d)}/{mc}/{xlsxlog.cell(r, hmap, 'File Name')}.pdf"
+            action = ""
+            if gen == rec["path"]:
+                # our SAP-only report was written over the original: bring the original back
+                gid = await graph.get_item_id(tok, gen)
+                vers = await graph.list_versions(tok, gid) if gid else []
+                older = [v for v in vers[1:] if (v.get("size") or 0) > 0]
+                big = max(older, key=lambda v: v["size"]) if older else None
+                action = "original restored" if big and await graph.restore_version(tok, gid, big["id"]) \
+                    else "restore failed"
+            elif rebuilt:
+                gid = await graph.get_item_id(tok, gen)
+                action = "SAP-only duplicate removed" if gid and await graph.delete_item(tok, gid) else "no duplicate"
+            else:
+                pdf = build_quality_pdf(Q._qlog_payload(r, hmap), f"L{i + 2}", Q.MP_SPEC)
+                await graph.upload_file(tok, gen, pdf, "application/pdf")
+                action = "log report rebuilt with measurements"
+            item["done"] = action
+        out.append(item)
+    return JSONResponse({"ok": True, "step": step, "items": out})
