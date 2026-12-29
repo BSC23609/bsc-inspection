@@ -17,6 +17,7 @@ from collections import defaultdict
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.formatting.rule import DataBarRule, ColorScaleRule
 
 # ---- Bharat Steel "Machine History Card" palette (matches the master template) ----
 NAVY = "1F3864"        # title bands, KPI label strips, table headers
@@ -360,68 +361,172 @@ def _log_sheet(ws, events):
 
 
 # ------------------------------------------------------------------ DASHBOARD
-def _dashboard(ws, events, assets):
-    ws.column_dimensions["A"].width = 24
-    for col in "BCDEFGH":
-        ws.column_dimensions[col].width = 15
-    _band(ws, 1, 1, 8, "BHARAT STEEL CHENNAI  —  MAINTENANCE DASHBOARD", NAVY, TITLE_FONT, height=24)
-    ws.cell(2, 1, "All figures are computed live from the maintenance log. Refreshed automatically every day.").font = Font(size=8, italic=True, color="808080")
-    s = _summary(events)
-    peak = "-"
-    bdmonths = defaultdict(lambda: [0, 0.0])
-    for e in events:
-        if e["is_breakdown"]:
-            m = _month(e["dt"]); bdmonths[m][0] += 1; bdmonths[m][1] += (e["hrs"] or 0)
-    if bdmonths:
-        peak = max(bdmonths, key=lambda k: bdmonths[k][0])
-    g4 = [(1, 2), (3, 2), (5, 2), (7, 2)]
-    _tiles(ws, 4, ["TOTAL JOBS LOGGED", "TOTAL BREAKDOWNS", "TOTAL B/D HOURS", "PM JOBS"],
-           [s["jobs"], s["breakdowns"], s["bd_hrs"], s["pm_jobs"]], g4, nf="0.0")
-    _tiles(ws, 7, ["PM HOURS", "TOTAL DOWNTIME HRS", "WORST MACHINE", "PEAK B/D MONTH"],
-           [s["pm_hrs"], s["down"], s["worst"], peak], g4, nf="0.0")
+def _db_total(ws, row, c0, vals, nf_map=None):
+    """Orange 'TOTAL' cell at c0, grey bold values across."""
+    tc = ws.cell(row, c0, "TOTAL"); tc.fill = _fill(ORANGE); tc.font = TOTAL_FONT
+    tc.alignment = CENTER; tc.border = BORDER
+    for j, v in enumerate(vals, 1):
+        cell = ws.cell(row, c0 + j, v); cell.fill = _fill(GREY); cell.font = TOTVAL_FONT
+        cell.alignment = CENTER; cell.border = BORDER
+        if nf_map and (j in nf_map):
+            cell.number_format = nf_map[j]
 
-    _band(ws, 10, 1, 5, "SECTION 1  —  BREAKDOWNS BY MONTH", BLUE)
-    hdr = ["MONTH", "NO. OF BREAKDOWNS", "TOTAL B/D HRS", "AVG HRS / BREAKDOWN", "BREAKDOWN %"]
-    _thead(ws, 11, hdr)
-    # available hours/machine/month from working days
-    r = 12
-    for m in sorted(bdmonths, key=lambda x: datetime.strptime(x, "%b-%y") if x else datetime.min):
-        n, h = bdmonths[m]
-        row = [m, n, round(h, 2), round(h / n, 2) if n else 0, ""]
+
+def _bars(ws, col, r1, r2, color):
+    ws.conditional_formatting.add(f"{col}{r1}:{col}{r2}",
+        DataBarRule(start_type="num", start_value=0, end_type="max", color=color))
+
+
+def _scale(ws, col, r1, r2):
+    ws.conditional_formatting.add(f"{col}{r1}:{col}{r2}",
+        ColorScaleRule(start_type="min", start_color="63BE7B",
+                       mid_type="percentile", mid_value=50, mid_color="FFEB84",
+                       end_type="max", end_color="F8696B"))
+
+
+def _dashboard(ws, events, assets, months, holidays):
+    widths = {"A": 10, "B": 16, "C": 13, "D": 17, "E": 14, "F": 14, "G": 14, "H": 11,
+              "I": 3, "J": 10, "K": 28, "L": 8, "M": 12, "N": 10, "O": 11, "P": 9}
+    for col, w in widths.items():
+        ws.column_dimensions[col].width = w
+    _band(ws, 1, 1, 16, "BHARAT STEEL CHENNAI  —  MAINTENANCE DASHBOARD", NAVY, TITLE_FONT, height=24)
+    ws.cell(2, 1, "All figures come from the LOG. Monthly tables cover the active months; refreshed automatically every day.").font = Font(size=8, italic=True, color="808080")
+
+    s = _summary(events)
+    bdm = defaultdict(lambda: [0, 0.0])
+    for e in events:
+        if e["category"] == CAT_BD:
+            m = _month(e["dt"]); bdm[m][0] += 1; bdm[m][1] += (e["hrs"] or 0)
+    peak = max(bdm, key=lambda k: bdm[k][0]) if bdm else "-"
+
+    kpis = [("TOTAL JOBS LOGGED", s["jobs"]), ("TOTAL BREAKDOWNS", s["breakdowns"]),
+            ("TOTAL B/D HOURS", s["bd_hrs"]), ("PM JOBS", s["pm_jobs"]),
+            ("PM HOURS", s["pm_hrs"]), ("TOTAL DOWNTIME HRS", s["down"]),
+            ("WORST MACHINE", s["worst"]), ("PEAK B/D MONTH", peak)]
+    _tiles(ws, 4, [k[0] for k in kpis], [k[1] for k in kpis],
+           [(c, 2) for c in range(1, 16, 2)], nf="0.0")
+    ws.row_dimensions[4].height = 22; ws.row_dimensions[5].height = 22
+    ws.freeze_panes = "A6"
+
+    active = sum(1 for a in assets if a.get("active", True)) or 1
+    # per-month aggregates
+    md = []
+    for d0, label in months:
+        wd = _working_days(d0.year, d0.month, holidays); avail = wd * SHIFT_HRS; fleet = avail * active
+        bd_c = bd_h = sp_h = up_h = 0.0
+        for e in events:
+            if _month(e["dt"]) != label:
+                continue
+            h = e["hrs"] or 0
+            if e["category"] == CAT_BD:
+                bd_c += 1; bd_h += h
+            elif e["category"] == CAT_UNSCHED:
+                up_h += h
+            else:
+                sp_h += h
+        down = bd_h + sp_h + up_h
+        md.append({"m": label, "bd_c": int(bd_c), "bd_h": round(bd_h, 2), "sp_h": round(sp_h, 2),
+                   "up_h": round(up_h, 2), "down": round(down, 2), "avail": avail, "fleet": fleet,
+                   "bdpct": (bd_h / avail) if avail else 0, "opct": (down / fleet) if fleet else 0})
+
+    # ---------- LEFT: SECTION 1 — BREAKDOWN TREND ----------
+    _band(ws, 7, 1, 5, "SECTION 1  —  BREAKDOWN TREND", BLUE)
+    _thead(ws, 8, ["MONTH", "NO. OF BREAKDOWNS", "TOTAL B/D HRS", "AVG HRS / BREAKDOWN", "BREAKDOWN %"])
+    r = 9
+    for x in md:
+        avg = (x["bd_h"] / x["bd_c"]) if x["bd_c"] else 0
+        row = [x["m"], x["bd_c"], x["bd_h"], round(avg, 2), x["bdpct"]]
         for i, v in enumerate(row, 1):
             cell = ws.cell(r, i, v); cell.font = BODY_FONT; cell.alignment = CENTER; cell.border = BORDER
-            if i in (3, 4) and isinstance(v, (int, float)):
+            if i in (3, 4):
                 cell.number_format = "0.0"
-            if (r % 2) == 0:
-                cell.fill = _fill(GREY)
+            if i == 5:
+                cell.number_format = "0.0%"
         r += 1
-    if not bdmonths:
-        ws.cell(12, 1, "No breakdowns logged yet.").font = Font(size=9, italic=True, color="808080")
-        r = 13
+    s1_last = r - 1
+    _db_total(ws, r, 1, [s["breakdowns"], s["bd_hrs"],
+                         round(s["bd_hrs"] / s["breakdowns"], 2) if s["breakdowns"] else 0,
+                         (sum(x["bd_h"] for x in md) / sum(x["avail"] for x in md)) if md else 0],
+              nf_map={2: "0.0", 3: "0.0", 4: "0.0%"})
+    if md:
+        _bars(ws, "B", 9, s1_last, "F59D56"); _bars(ws, "C", 9, s1_last, "638EC6"); _scale(ws, "E", 9, s1_last)
+    s1_total = r
 
-    r += 1
-    _band(ws, r, 1, 5, "SECTION 2  —  DOWNTIME BY MACHINE", BLUE)
-    _thead(ws, r + 1, ["MAC. NO.", "MACHINE NAME", "BREAKDOWNS", "PM JOBS", "TOTAL DOWNTIME HRS"])
-    rr = r + 2
-    by_asset = {}
-    for a in assets:
-        mine = [e for e in events if e.get("asset_id") == a["id"]]
-        if not mine:
-            continue
-        ss = _summary(mine)
-        by_asset[a["id"]] = (a, ss)
-    for a, ss in sorted(by_asset.values(), key=lambda t: -t[1]["down"]):
-        row = [a.get("code", ""), a.get("name", ""), ss["breakdowns"], ss["pm_jobs"], ss["down"]]
+    # ---------- LEFT: SECTION 2 — OVERALL MACHINE DOWNTIME TREND ----------
+    r = s1_total + 2
+    _band(ws, r, 1, 8, "SECTION 2  —  OVERALL MACHINE DOWNTIME TREND  (breakdown + preventive)", BLUE)
+    _thead(ws, r + 1, ["MONTH", "TOTAL B/D HRS", "SCHED PM HRS", "UNSCHED PM HRS",
+                       "TOTAL DOWNTIME HRS", "AVAIL HRS / MACHINE", "FLEET AVAIL HRS", "OVERALL B/D %"])
+    rr = r + 2; s2_first = rr
+    for x in md:
+        row = [x["m"], x["bd_h"], x["sp_h"], x["up_h"], x["down"], x["avail"], x["fleet"], x["opct"]]
         for i, v in enumerate(row, 1):
-            cell = ws.cell(rr, i, v); cell.font = BODY_FONT; cell.border = BORDER
-            cell.alignment = LEFT if i == 2 else CENTER
-            if i == 5 and isinstance(v, (int, float)):
+            cell = ws.cell(rr, i, v); cell.font = BODY_FONT; cell.alignment = CENTER; cell.border = BORDER
+            if i in (2, 3, 4, 5):
                 cell.number_format = "0.0"
-            if (rr % 2) == 0:
-                if cell.fill.patternType is None:
-                    cell.fill = _fill(GREY)
+            if i == 8:
+                cell.number_format = "0.0%"
         rr += 1
-    ws.freeze_panes = "A4"
+    s2_last = rr - 1
+    tot_av = sum(x["avail"] for x in md); tot_fl = sum(x["fleet"] for x in md)
+    _db_total(ws, rr, 1, [s["bd_hrs"], round(sum(x["sp_h"] for x in md), 2),
+                          round(sum(x["up_h"] for x in md), 2), s["down"], tot_av, tot_fl,
+                          (s["down"] / tot_fl) if tot_fl else 0],
+              nf_map={1: "0.0", 2: "0.0", 3: "0.0", 4: "0.0", 7: "0.0%"})
+    if md:
+        _bars(ws, "E", s2_first, s2_last, "638EC6"); _scale(ws, "H", s2_first, s2_last)
+
+    # ---------- RIGHT: SECTION 3 — BY MACHINE ----------
+    _band(ws, 7, 10, 15, "SECTION 3  —  BY MACHINE", BLUE)
+    _thead(ws, 8, ["MAC. NO.", "MACHINE NAME", "# B/D", "TOTAL B/D HRS", "PM HRS", "TOTAL HRS"], start=10)
+    rr = 9; m3_first = rr
+    tb_c = tb_h = tp_h = tt_h = 0.0
+    for a in sorted(assets, key=lambda x: str(x.get("code") or "")):
+        mine = [e for e in events if e.get("asset_id") == a["id"]]
+        bc = sum(1 for e in mine if e["category"] == CAT_BD)
+        bh = round(sum(e["hrs"] or 0 for e in mine if e["category"] == CAT_BD), 2)
+        ph = round(sum(e["hrs"] or 0 for e in mine if e["category"] != CAT_BD), 2)
+        th = round(bh + ph, 2)
+        tb_c += bc; tb_h += bh; tp_h += ph; tt_h += th
+        vals = [a.get("code", ""), a.get("name", ""), bc, bh, ph, th]
+        for i, v in enumerate(vals, 10):
+            cell = ws.cell(rr, i, v); cell.font = BODY_FONT; cell.border = BORDER
+            cell.alignment = LEFT if i == 11 else CENTER
+            if i in (13, 14, 15):
+                cell.number_format = "0.0"
+        rr += 1
+    m3_last = rr - 1
+    _db_total(ws, rr, 10, ["", tb_c, round(tb_h, 2), round(tp_h, 2), round(tt_h, 2)],
+              nf_map={3: "0.0", 4: "0.0", 5: "0.0"})
+    ws.cell(rr, 11, "").fill = _fill(GREY); ws.cell(rr, 11).border = BORDER
+    if m3_last >= m3_first:
+        _bars(ws, "L", m3_first, m3_last, "F59D56"); _bars(ws, "M", m3_first, m3_last, "638EC6")
+        _bars(ws, "N", m3_first, m3_last, "A9D08E"); _bars(ws, "O", m3_first, m3_last, "638EC6")
+
+    # ---------- RIGHT: SECTION 4 — JOBS BY TECHNICIAN ----------
+    tech = defaultdict(lambda: [0, 0, 0.0])   # jobs, breakdowns, hours
+    for e in events:
+        names = [x.strip() for x in str(e.get("by") or "").replace(";", ",").split(",") if x.strip()]
+        for nm in names:
+            t = tech[nm]; t[0] += 1
+            if e["category"] == CAT_BD:
+                t[1] += 1
+            t[2] += (e["hrs"] or 0)
+    r4 = rr + 2
+    _band(ws, r4, 10, 13, "SECTION 4  —  JOBS BY TECHNICIAN", BLUE)
+    _thead(ws, r4 + 1, ["TECHNICIAN", "JOBS ATTENDED", "BREAKDOWNS", "HOURS"], start=10)
+    tr = r4 + 2; t4_first = tr
+    for nm, (j, b, h) in sorted(tech.items(), key=lambda kv: -kv[1][0]):
+        vals = [nm, j, b, round(h, 2)]
+        for i, v in enumerate(vals, 10):
+            cell = ws.cell(tr, i, v); cell.font = BODY_FONT; cell.border = BORDER
+            cell.alignment = LEFT if i == 10 else CENTER
+            if i == 13:
+                cell.number_format = "0.0"
+        tr += 1
+    if tr > t4_first:
+        _bars(ws, "K", t4_first, tr - 1, "638EC6"); _bars(ws, "M", t4_first, tr - 1, "F59D56")
+    ws.cell(tr + 1, 10, "A job attended by two people counts once for each, so these columns can add to more than the fleet total.").font = Font(size=8, italic=True, color="808080")
 
 
 # ------------------------------------------------------------------ CARD
@@ -658,7 +763,7 @@ def build(logs, breakdowns, assets, employees, holidays=None) -> bytes:
 
     wb = openpyxl.Workbook()
     _readme(wb.active); wb.active.title = "README"
-    _dashboard(wb.create_sheet("DASHBOARD"), events, assets)
+    _dashboard(wb.create_sheet("DASHBOARD"), events, assets, months, holidays)
     _log_sheet(wb.create_sheet("LOG"), events)
     used = set()
     for a in sorted(assets, key=lambda x: str(x.get("code") or "")):
