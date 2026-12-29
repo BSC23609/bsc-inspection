@@ -491,13 +491,11 @@ async def fix_coil(token: str = Query(""), step: str = Query("preview")):
 
 
 # ---------------------------------------------------------------------------
-# Link original inspection PDFs (with measurements) to log rows that were rebuilt from SAP
-# or never got their measurements. (log coil, log date, original report file name)
+# Link original inspection PDFs (with readings) to log rows that have no readings.
+# (log coil, log date, original report: file name in quality_recover, or a full OneDrive path)
 ORIGINALS = [
     ("A273951", "2026-03-23", "JW_007731_(23-03-2026)_CTL_Inspection.pdf"),
-    ("A273967", "2026-04-09", "JW_007797_(28-04-2026)_CTL_Inspection.pdf"),
-    ("NE110211", "2026-04-03", "2601483_(05-05-2026)_CTL_Inspection.pdf"),
-    ("NE111142", "2026-04-04", "2601720_(05-05-2026)_CTL_Inspection.pdf"),
+    ("D201581106", "2026-04-28", "JW_007934_(03-04-2026)_CTL_Inspection.pdf"),
     ("D104796105", "2026-09-11", "D104796105_(29-09-2026)_CTL_Inspection.pdf"),
     ("NH0913", "2026-09-16", "S37770_(16-09-2026)_CTL_Inspection.pdf"),
     ("A275612", "2026-09-17", "A275612_(17-09-2026)_CTL_Inspection.pdf"),
@@ -514,6 +512,8 @@ ORIGINALS = [
     ("NF051831", "2026-09-29", "NF051831_(30-09-2026)_CTL_Inspection.pdf"),
     ("NF036888", "2026-09-30", "NF036888_(30-09-2026)_CTL_Inspection.pdf"),
     ("NH1780", "2026-09-30", "NH1780_(30-09-2026)_CTL_Inspection.pdf"),
+    ("A275839", "2026-10-01", f"{ONEDRIVE_BASE}/Quality/PDF/Oct-2026/2026-10-05/CTL-1/A275839_(05-10-2026)_CTL_Inspection.pdf"),
+    ("NF051833", "2026-10-01", f"{ONEDRIVE_BASE}/Quality/PDF/Oct-2026/2026-10-03/CTL-1/NF051833_(03-10-2026)_CTL_Inspection.pdf"),
 ]
 
 
@@ -529,47 +529,50 @@ async def link_originals(token: str = Query(""), step: str = Query("preview")):
     hmap = xlsxlog.header_map(cols)
     ci, cgi, ri, smi = hmap["coil number"], hmap["cut groups"], hmap["remarks"], hmap.get("sheets measured")
     out = []
-    for coil, d, fname in ORIGINALS:
+    for coil, d, src in ORIGINALS:
         hits = [i for i, r in enumerate(rows) if _norm(xlsxlog.cell_at(r, ci)) == _norm(coil)
                 and xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date")) == d]
-        rec = await db.fetchrow("SELECT path, groups, nsheets FROM quality_recover WHERE file_name=$1 "
-                                "ORDER BY nsheets DESC NULLS LAST LIMIT 1", fname)
-        item = {"coil": coil, "date": d, "original": rec["path"] if rec else None,
-                "sheets": rec["nsheets"] if rec else 0, "log_rows": [i + 2 for i in hits]}
-        if step == "apply" and hits and rec and rec["nsheets"]:
+        groups, orig_name, err = [], src.rsplit("/", 1)[-1], ""
+        if "/" in src:
+            iid2 = await graph.get_item_id(tok, src)
+            data = await graph.download_item(tok, iid2) if iid2 else None
+            if data:
+                groups = parse_pdf(data)["groups"]
+            else:
+                err = "original not found"
+        else:
+            rec = await db.fetchrow("SELECT groups FROM quality_recover WHERE file_name=$1 "
+                                    "ORDER BY nsheets DESC NULLS LAST LIMIT 1", src)
+            if rec:
+                groups = rec["groups"] if isinstance(rec["groups"], list) else json.loads(rec["groups"] or "[]")
+            else:
+                err = "original not in scan"
+        n = sum(len(g.get("sheets") or []) for g in groups)
+        item = {"coil": coil, "date": d, "original": orig_name, "readings": n,
+                "log_rows": [i + 2 for i in hits], "error": err}
+        if step == "apply" and len(hits) == 1 and n:
             i = hits[0]
             r = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
             r = ["" if v is None else v for v in r]
-            groups = rec["groups"] if isinstance(rec["groups"], list) else json.loads(rec["groups"] or "[]")
             rebuilt = "rebuilt from SAP" in str(r[ri])
             r[cgi] = json.dumps(groups)
             if smi is not None:
-                r[smi] = str(rec["nsheets"])
-            orig_name = rec["path"].rsplit("/", 1)[-1]
+                r[smi] = str(n)
             if rebuilt:
                 rest = str(r[ri]).split(".", 1)[1].strip() if "." in str(r[ri]) else ""
-                r[ri] = (f"Inspection report on file: {orig_name}. Coil details from SAP production entry. "
-                         + rest).strip()
+                r[ri] = f"Readings from original inspection report {orig_name}. {rest}".strip()
             await graph.update_table_row(tok, iid, Q.QUALITY_TABLE, i, r)
             mc = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", xlsxlog.cell(r, hmap, "Machine No"))) or "CTL"
             gen = f"{ONEDRIVE_BASE}/Quality/PDF/{odsync.date_folder(d)}/{mc}/{xlsxlog.cell(r, hmap, 'File Name')}.pdf"
-            action = ""
-            if gen == rec["path"]:
-                # our SAP-only report was written over the original: bring the original back
+            if rebuilt:
+                # the original report stays as the coil's report; remove today's SAP-only copy
                 gid = await graph.get_item_id(tok, gen)
-                vers = await graph.list_versions(tok, gid) if gid else []
-                older = [v for v in vers[1:] if (v.get("size") or 0) > 0]
-                big = max(older, key=lambda v: v["size"]) if older else None
-                action = "original restored" if big and await graph.restore_version(tok, gid, big["id"]) \
-                    else "restore failed"
-            elif rebuilt:
-                gid = await graph.get_item_id(tok, gen)
-                action = "SAP-only duplicate removed" if gid and await graph.delete_item(tok, gid) else "no duplicate"
+                item["done"] = ("SAP-only copy removed" if gid and await graph.delete_item(tok, gid)
+                                else "no SAP-only copy found")
             else:
                 pdf = build_quality_pdf(Q._qlog_payload(r, hmap), f"L{i + 2}", Q.MP_SPEC)
                 await graph.upload_file(tok, gen, pdf, "application/pdf")
-                action = "log report rebuilt with measurements"
-            item["done"] = action
+                item["done"] = "log report rebuilt with readings"
         out.append(item)
     return JSONResponse({"ok": True, "step": step, "items": out})
 
