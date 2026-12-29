@@ -621,3 +621,98 @@ async def find_reports(token: str = Query(""), days: int = Query(7), i: int = Qu
                         hits.append({"file": f"{f['parent_path']}/{f['name']}", "by": "content"})
         out.append({"coil": toks[0], "ctl_date": d0, "pdfs_checked": checked, "found": hits})
     return JSONResponse({"ok": True, "days_after": days, "results": out})
+
+
+# ---------------------------------------------------------------------------
+# Read-only: CTL log rows without measurement readings, and whether readings exist
+# for the same coil in the Neon table (quality_inspection) or in a scanned original PDF.
+@router.get("/noread")
+async def no_readings(token: str = Query(""), window: int = Query(5)):
+    _auth(token)
+    from . import quality as Q
+    from datetime import date as _d, timedelta as _td
+    tok = await graph.get_token()
+    iid = await graph.get_item_id(tok, Q.QUALITY_XLSX)
+    cols, rows = await graph.read_table(tok, iid, Q.QUALITY_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    sheet_idx = [i for c, i in hmap.items() if re.fullmatch(r"sheet \d+ (thickness|length)", c)]
+    cg = hmap.get("cut groups")
+
+    def has_read(r):
+        v = r[cg] if cg is not None and cg < len(r) else ""
+        try:
+            if json.loads(v or "[]"):
+                return True
+        except Exception:
+            if str(v or "").strip():
+                return True
+        return any(i < len(r) and str(r[i] or "").strip() for i in sheet_idx)
+
+    def toks(*vals):
+        t = set()
+        for v in vals:
+            for p in re.split(r"[/\s]+", str(v or "")):
+                n = _norm(p)
+                if len(n) >= 5:
+                    t.add(n); t.add(n.lstrip("0"))
+                    m = re.fullmatch(r"[A-Z](\d{6,})", n)
+                    if m:
+                        t.add(m.group(1))
+        return t - {""}
+
+    # Neon records with readings, indexed by token
+    dbi = {}
+    for r in await db.fetch("SELECT id, coil_number, batch_number, log_date, payload FROM quality_inspection"):
+        p = r["payload"]
+        p = json.loads(p) if isinstance(p, str) else (p or {})
+        n = sum(len(g.get("sheets") or []) for g in (p.get("cut_groups") or []) if isinstance(g, dict))
+        n = n or len([s for s in (p.get("sheet_measurements") or []) if isinstance(s, dict) and any(s.values())])
+        for t in toks(r["coil_number"], r["batch_number"]):
+            dbi.setdefault(t, []).append({"id": r["id"], "date": str(r["log_date"] or ""), "readings": n})
+    # scanned original PDFs with readings
+    rci = {}
+    for r in await db.fetch("SELECT path, batch, coil, insp_date, folder_date, nsheets FROM quality_recover "
+                            "WHERE nsheets > 0"):
+        stem = r["path"].rsplit("/", 1)[-1].split("_(")[0]
+        for t in toks(r["batch"], r["coil"], stem):
+            rci.setdefault(t, []).append({"file": r["path"].rsplit("/", 1)[-1],
+                                          "date": r["insp_date"] or r["folder_date"] or "", "readings": r["nsheets"]})
+
+    def near(lst, d):
+        out = []
+        for x in lst:
+            try:
+                if abs((_d.fromisoformat(str(x["date"])[:10]) - _d.fromisoformat(d)).days) <= window:
+                    out.append(x)
+            except ValueError:
+                pass
+        return out
+
+    items, stats = [], {"log_rows": 0, "without_readings": 0, "neon_has_readings": 0,
+                        "neon_record_no_readings": 0, "original_pdf_has_readings": 0, "nothing_found": 0}
+    for i, r in enumerate(rows):
+        coil, batch = xlsxlog.cell(r, hmap, "Coil Number"), xlsxlog.cell(r, hmap, "Batch Number", "Batch")
+        if not (coil or batch) or "TEST" in f"{coil}{batch}{xlsxlog.cell(r, hmap, 'Customer Name')}".upper():
+            continue
+        stats["log_rows"] += 1
+        if has_read(r):
+            continue
+        stats["without_readings"] += 1
+        d = xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date"))
+        tk = toks(coil, batch)
+        dbh = near([x for t in tk for x in dbi.get(t, [])], d)
+        dbh = list({x["id"]: x for x in dbh}.values())
+        rch = near([x for t in tk for x in rci.get(t, [])], d)
+        rch = list({x["file"]: x for x in rch}.values())
+        if any(x["readings"] for x in dbh):
+            stats["neon_has_readings"] += 1; where = "neon"
+        elif rch:
+            stats["original_pdf_has_readings"] += 1; where = "original_pdf"
+        elif dbh:
+            stats["neon_record_no_readings"] += 1; where = "neon_no_readings"
+        else:
+            stats["nothing_found"] += 1; where = "none"
+        items.append({"log_row": i + 2, "coil": coil, "batch": batch, "date": d,
+                      "machine": xlsxlog.cell(r, hmap, "Machine No"), "found": where,
+                      "neon": dbh[:3], "original": rch[:3]})
+    return JSONResponse({"ok": True, **stats, "items": items})
