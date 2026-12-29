@@ -7840,6 +7840,150 @@ async def export_onedrive(token: str = Query(default=""), emp: dict = Depends(cu
                   "events": len(logs) + len(bds), "machines": len(assets)})
 
 
+@router.get("/admin/import-history")
+async def import_history(token: str = Query(default=""),
+                         file: str = Query(default="Maintenance/_import_history.json"),
+                         apply: int = Query(default=0),
+                         emp: dict = Depends(current_employee)):
+    """One-time import of historical maintenance records (pre-QMS manual data) from a JSON
+    file in OneDrive, into maint_breakdowns / maint_logs so they show on the cards and LOG.
+    Admin or ?token=AGENT_TOKEN. apply=0 (default) is a DRY RUN (writes nothing).
+    Dedup: a breakdown is skipped if one already exists with the same machine + raised date +
+    problem; a PM log if same machine + done date + remarks. Idempotent — safe to re-run.
+    JSON rows: {code, problem, category, by, action, status, date:YYYY-MM-DD,
+                start:HH:MM|null, end:HH:MM|null, hrs:float|null, hrs_manual:float|null}."""
+    await ensure_tables()
+    if not ((emp and emp.get("is_admin")) or (AGENT_TOKEN and token == AGENT_TOKEN)):
+        raise HTTPException(403, "Admins only")
+    from datetime import datetime as _dtm, date as _date, time as _time, timedelta as _td
+    tok = await graph.get_token()
+    path = file if file.startswith(ONEDRIVE_BASE) else f"{ONEDRIVE_BASE}/{file.lstrip('/')}"
+    try:
+        raw = await graph.read_text(tok, path)
+    except Exception as e:
+        return _json({"ok": False, "detail": f"read failed: {str(e)[:160]}", "path": path})
+    if not raw:
+        return _json({"ok": False, "detail": "import file not found or empty", "path": path})
+    try:
+        rows = json.loads(raw)
+    except Exception as e:
+        return _json({"ok": False, "detail": f"bad JSON: {str(e)[:160]}"})
+
+    assets = await db.fetch("SELECT id, code FROM maint_assets")
+    amap = {(a["code"] or "").upper(): a["id"] for a in assets}
+    emps = await db.fetch("SELECT id, name FROM employees")
+
+    def _resolve(nm):
+        n = (nm or "").strip().lower()
+        if not n:
+            return None
+        for e in emps:
+            en = (e["name"] or "").strip().lower()
+            if en and (en == n or en.split()[0] == n or n == en.split()[0] or n in en):
+                return e["id"]
+        return None
+
+    created_assets = []
+    ins_bd = ins_log = dup = no_machine = 0
+    samples = []
+    for row in rows:
+        code = (row.get("code") or "").strip().upper()
+        aid = amap.get(code)
+        if aid is None:
+            if code == "GENERAL":
+                if apply:
+                    r = await db.fetchrow(
+                        "INSERT INTO maint_assets (code, name, active) VALUES ($1,$2,true) RETURNING id",
+                        "GENERAL", "GENERAL / Plant-wide")
+                    aid = r["id"]
+                amap["GENERAL"] = aid or -1
+                if "GENERAL" not in created_assets:
+                    created_assets.append("GENERAL")
+                if aid is None:
+                    continue  # dry run: nowhere to attach yet
+            else:
+                no_machine += 1
+                continue
+        try:
+            d = _dtm.strptime(row["date"], "%Y-%m-%d").date()
+        except Exception:
+            no_machine += 1
+            continue
+
+        def _mk(tstr):
+            if not tstr:
+                return None
+            try:
+                hh, mm = str(tstr).split(":")[:2]
+                return _dtm.combine(d, _time(int(hh), int(mm))).replace(tzinfo=IST)
+            except Exception:
+                return None
+
+        raised = _mk(row.get("start")) or _dtm.combine(d, _time(9, 0)).replace(tzinfo=IST)
+        completed = str(row.get("status") or "").strip().lower().startswith("complet")
+        closed = None
+        if completed:
+            closed = _mk(row.get("end"))
+            if not closed:
+                hh = row.get("hrs_manual") or row.get("hrs")
+                try:
+                    closed = raised + _td(hours=float(hh)) if hh not in (None, "") else raised
+                except Exception:
+                    closed = raised
+        names = [x.strip() for x in str(row.get("by") or "").replace(";", ",").split(",") if x.strip()]
+        ids = []
+        for nm in names:
+            i = _resolve(nm)
+            if i and i not in ids:
+                ids.append(i)
+        cat = (row.get("category") or "").lower()
+        problem = (row.get("problem") or "").strip()
+        action = (row.get("action") or "").strip()
+
+        if "scheduled preventive" in cat:
+            ex = await db.fetchrow(
+                "SELECT id FROM maint_logs WHERE asset_id=$1 AND done_at::date=$2 "
+                "AND COALESCE(remarks,'')=$3", aid, d, action)
+            if ex:
+                dup += 1
+                continue
+            if apply:
+                await db.execute(
+                    "INSERT INTO maint_logs (asset_id, done_by, done_by_emp_id, done_at, "
+                    "started_at, ended_at, status, remarks) VALUES ($1,$2,$3,$4,$5,$6,'done',$7)",
+                    aid, (names[0] if names else None), (ids[0] if ids else None),
+                    (closed or raised), (raised if row.get("start") else None),
+                    (closed if row.get("end") else None), action or "Checklist completed")
+            ins_log += 1
+        else:
+            wo = "Breakdown" if "breakdown" in cat else "Unscheduled PM"
+            ex = await db.fetchrow(
+                "SELECT id FROM maint_breakdowns WHERE asset_id=$1 AND raised_at::date=$2 "
+                "AND COALESCE(problem,'')=$3", aid, d, problem)
+            if ex:
+                dup += 1
+                continue
+            if apply:
+                await db.execute(
+                    "INSERT INTO maint_breakdowns (asset_id, btype, wo_type, problem, reported_by, "
+                    "reported_by_emp_id, assignee_emp_id, assignees, status, raised_at, closed_at, "
+                    "closed_by, resolution, remarks) "
+                    "VALUES ($1,'Mechanical',$2,$3,'',NULL,$4,$5::jsonb,$6,$7,$8,$9,$10,$10)",
+                    aid, wo, problem, (ids[0] if ids else None), json.dumps(ids),
+                    ("closed" if completed else "open"), raised, closed,
+                    (names[0] if (completed and names) else None), action)
+            ins_bd += 1
+            if len(samples) < 5:
+                samples.append({"code": code, "date": row["date"], "wo": wo,
+                                "problem": problem[:40], "by": names, "emp_ids": ids,
+                                "raised": raised.isoformat(), "closed": closed.isoformat() if closed else None})
+
+    return _json({"ok": True, "apply": bool(apply), "rows_in_file": len(rows),
+                  "breakdowns_inserted": ins_bd, "logs_inserted": ins_log,
+                  "duplicates_skipped": dup, "no_machine_skipped": no_machine,
+                  "assets_created": created_assets, "samples": samples})
+
+
 @router.get("/admin/backfill-reports")
 async def backfill_reports(token: str = Query(default=""), limit: int = Query(default=6),
                            skip: int = Query(default=0), kind: str = Query(default="pm"),
