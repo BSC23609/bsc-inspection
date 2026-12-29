@@ -99,7 +99,21 @@ def coil_tokens(coil_no) -> set[str]:
         nb = norm(base)
         if len(nb) >= 4:
             toks.add(nb)
+    # Excel stores an all-digit coil as a number, so the log can lose a leading zero
+    # ('09042026' -> '9042026') or an NMDC letter prefix ('D204618103' -> '204618103').
+    for t in list(toks):
+        m = re.fullmatch(r"[A-Z]?(\d{6,})", t)
+        if m:
+            toks.add(m.group(1).lstrip("0") or m.group(1))
+    if whole and not toks:
+        toks.add(whole)              # short codes (e.g. '1') only ever match exactly
     return toks
+
+
+def qms_tokens(value) -> set[str]:
+    """Match keys for a coil/batch number typed into a QMS inspection. Same rules as the
+    SAP side, so 'CME62700 / V67969' (parts in either order) matches 'V67969/CME62700'."""
+    return coil_tokens(value)
 
 
 def batch_key(batch) -> str:

@@ -55,9 +55,7 @@ async def _inward_keys(d1, d2, legacy=True):
             "SELECT batch_number FROM coil_inward WHERE log_date BETWEEN $1 AND $2",
             date.fromisoformat(d1), date.fromisoformat(d2)):
         raw.append(r["batch_number"])
-        k = idata.batch_key(r["batch_number"])
-        if k:
-            keys.add(k)
+        keys |= idata.qms_tokens(r["batch_number"])
     neon = len(keys)
     if legacy:
         try:
@@ -65,9 +63,7 @@ async def _inward_keys(d1, d2, legacy=True):
             for rec in await _read_inward_legacy(use_cache=True):
                 if _in_range(str(rec.get("log_date") or ""), d1, d2):
                     raw.append(rec.get("batch_number"))
-                    k = idata.batch_key(rec.get("batch_number"))
-                    if k:
-                        keys.add(k)
+                    keys |= idata.qms_tokens(rec.get("batch_number"))
         except Exception as e:
             print("[insp inward legacy]", e)
     return keys, {"neon": neon, "total": len(keys), "raw": [x for x in raw if x][:12]}
@@ -80,9 +76,7 @@ async def _ctl_keys(d1, d2, legacy=True):
             date.fromisoformat(d1), date.fromisoformat(d2)):
         raw.append(r["coil_number"] or r["batch_number"])
         for v in (r["batch_number"], r["coil_number"]):
-            k = idata.batch_key(v)
-            if k:
-                keys.add(k)
+            keys |= idata.qms_tokens(v)
     neon = len(keys)
     if legacy:
         try:
@@ -91,9 +85,7 @@ async def _ctl_keys(d1, d2, legacy=True):
                 if _in_range(str(rec.get("log_date") or rec.get("date") or ""), d1, d2):
                     raw.append(rec.get("coil_number") or rec.get("batch_number"))
                     for v in (rec.get("batch_number"), rec.get("coil_number")):
-                        k = idata.batch_key(v)
-                        if k:
-                            keys.add(k)
+                        keys |= idata.qms_tokens(v)
         except Exception as e:
             print("[insp ctl legacy]", e)
     return keys, {"neon": neon, "total": len(keys), "raw": [x for x in raw if x][:12]}
@@ -105,9 +97,7 @@ async def _shearing_keys(d1, d2, legacy=True):
             "SELECT batch_number FROM shearing_inspection WHERE log_date BETWEEN $1 AND $2",
             date.fromisoformat(d1), date.fromisoformat(d2)):
         raw.append(r["batch_number"])
-        k = idata.batch_key(r["batch_number"])
-        if k:
-            keys.add(k)
+        keys |= idata.qms_tokens(r["batch_number"])
     neon = len(keys)
     if legacy:
         try:
@@ -115,9 +105,7 @@ async def _shearing_keys(d1, d2, legacy=True):
             for rec in await _read_shearing_legacy():
                 if _in_range(str(rec.get("log_date") or rec.get("date") or ""), d1, d2):
                     raw.append(rec.get("batch_number"))
-                    k = idata.batch_key(rec.get("batch_number"))
-                    if k:
-                        keys.add(k)
+                    keys |= idata.qms_tokens(rec.get("batch_number"))
         except Exception as e:
             print("[insp shearing legacy]", e)
     return keys, {"neon": neon, "total": len(keys), "raw": [x for x in raw if x][:12]}
