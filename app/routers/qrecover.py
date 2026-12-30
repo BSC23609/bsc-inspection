@@ -1310,6 +1310,8 @@ async def inward_dedupe(token: str = Query(""), step: str = Query("preview")):
         rec["dup_rows"] = [i + 2 for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, rcol) or "") == dup_ref]
         if rid:
             r = await db.fetchrow("SELECT id, batch_number, file_name, log_date FROM coil_inward WHERE id=$1", rid)
+            if r and _norm(r["batch_number"]) == _norm(new):
+                rec["already"] = True; out.append(rec); continue      # relabelled by an earlier run
             if not r or _norm(r["batch_number"]) != _norm(old):
                 rec["skip"] = f"original batch is {r and r['batch_number']!r}"; out.append(rec); continue
             rec["orig"] = r["file_name"]
@@ -1328,6 +1330,10 @@ async def inward_dedupe(token: str = Query(""), step: str = Query("preview")):
                     if _norm(K._inward_record(x, hmap).get("batch_number")) == _norm(old)
                     and str(K._inward_record(x, hmap).get("log_date"))[:10] == d]
             rec["orig_rows"] = [i + 2 for i in hits]
+            if not hits and [x for x in rows if _norm(K._inward_record(x, hmap).get("batch_number")) == _norm(new)
+                             and str(K._inward_record(x, hmap).get("log_date"))[:10] == d
+                             and str(xlsxlog.cell_at(x, rcol) or "") != dup_ref]:
+                rec["already"] = True; out.append(rec); continue      # relabelled by an earlier run
             if len(hits) != 1:
                 rec["skip"] = f"{len(hits)} original rows match"; out.append(rec); continue
             i = hits[0]
@@ -1369,4 +1375,5 @@ async def inward_dedupe(token: str = Query(""), step: str = Query("preview")):
         return JSONResponse(jsonable_encoder({"ok": True, "step": "apply", "relabelled": len(done_refs),
                                               "dup_rows_removed": removed_rows, "dup_pdfs_removed": removed_pdfs,
                                               "skipped": [o for o in out if "skip" in o]}))
-    return JSONResponse(jsonable_encoder({"ok": True, "step": step, "pairs": out}))
+    return JSONResponse(jsonable_encoder({"ok": True, "step": step, "already_done": sum(1 for o in out if o.get("already")),
+                                          "pairs": out}))
