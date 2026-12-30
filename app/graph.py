@@ -567,10 +567,11 @@ async def worksheet_used_values(token: str, item_id: str, sheet: str):
     return top, (j.get("values") or [])
 
 
-async def worksheet_used_values_drive(token: str, drive_id: str, item_id: str, sheet: str):
-    """worksheet_used_values but for a workbook on an explicit drive. (top_row, values_2d)."""
+async def worksheet_used_text_drive(token: str, drive_id: str, item_id: str, sheet: str):
+    """(top_row, text_2d) of a worksheet's used range on an explicit drive, using the
+    FORMATTED text (so a date-typed header like 26-Jan reads as 'Jan-26', not a serial)."""
     url = (f"{_GRAPH}/drives/{drive_id}/items/{item_id}/workbook"
-           f"/worksheets('{sheet}')/usedRange(valuesOnly=true)?$select=address,values")
+           f"/worksheets('{sheet}')/usedRange?$select=address,text")
     async with httpx.AsyncClient(timeout=60) as c:
         r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
     if r.status_code != 200:
@@ -578,7 +579,7 @@ async def worksheet_used_values_drive(token: str, drive_id: str, item_id: str, s
     j = r.json()
     cell = j.get("address", "").split("!")[-1].split(":")[0]
     m = "".join(ch for ch in cell if ch.isdigit())
-    return (int(m) if m else 1), (j.get("values") or [])
+    return (int(m) if m else 1), (j.get("text") or [])
 
 
 async def set_formulas_drive(token: str, drive_id: str, item_id: str, sheet: str,

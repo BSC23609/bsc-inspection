@@ -453,7 +453,8 @@ def _locate_rejobj(top_row: int, grid: list):
             if len(hits) > len(month_col):
                 month_col = hits
                 for ci, cell in enumerate(row):
-                    if "fy" in str(cell or "").strip().lower():
+                    lc = str(cell or "").strip().lower()
+                    if "fy" in lc and "total" in lc:
                         fy_col = ci + 1
         # objective-8 row: column B text
         b = str(row[1] if len(row) > 1 else "").lower()
@@ -499,10 +500,14 @@ async def _sap_pieces_by_month(year: int) -> dict:
     return out
 
 
+REJOBJ_SOURCE = "Pre-Dispatch Inspection Report (BSCQMS-PRD-009)"
+
+
 @router.get("/rejection-objective")
 async def rejection_objective(token: str = Query(default=""),
                               year: int = Query(default=0),
-                              write: int = Query(default=0)):
+                              write: int = Query(default=0),
+                              fix_source: int = Query(default=0)):
     """Compute (and optionally write) the final-inspection rejection objective row.
     Auth by AGENT_TOKEN so it can run unattended from a scheduled job."""
     if not (AGENT_TOKEN and token == AGENT_TOKEN):
@@ -533,12 +538,12 @@ async def rejection_objective(token: str = Query(default=""),
     wrote = None
     if write:
         gtok = await graph.get_token()
-        top, grid = await graph.worksheet_used_values_drive(
+        top, grid = await graph.worksheet_used_text_drive(
             gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET)
         obj_row, month_col, fy_col = _locate_rejobj(top, grid)
-        if not obj_row or len(month_col) < 6:
+        if not obj_row or len(month_col) < 12:
             raise HTTPException(status_code=500,
-                                detail="could not locate objective-8 row / month columns")
+                                detail=f"layout check failed (row={obj_row}, months={len(month_col)})")
         pct_by_m = {m["month"]: m["pct"] for m in months}
         cmin, cmax = min(month_col.values()), max(month_col.values())
         col2m = {c: mm for mm, c in month_col.items()}
@@ -551,10 +556,14 @@ async def rejection_objective(token: str = Query(default=""),
         wrote = {"row": obj_row, "range": addr}
         if fy_col:                           # keep the FY-total cell a live SUM, never a value
             fcell = f"{graph.col_letter(fy_col)}{obj_row}"
-            span = addr
             await graph.set_formulas_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
-                                           fcell, [[f'=IF(COUNT({span})=0,"",SUM({span}))']])
+                                           fcell, [[f'=IF(COUNT({addr})=0,"",SUM({addr}))']])
             wrote["fy"] = fcell
+            if fix_source:                   # restore the SOURCE RECORD label (col after FY)
+                scell = f"{graph.col_letter(fy_col + 1)}{obj_row}"
+                await graph.update_range_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
+                                               scell, [[REJOBJ_SOURCE]])
+                wrote["source"] = scell
 
     return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y,
                   "basis": "SAP total production (completed output pcs, scrap excl)",
