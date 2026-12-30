@@ -286,7 +286,7 @@ async def _append_csv(token, row: dict):
 
 
 async def od_sync(rno: str, dedupe: bool = False, pdf: bool = True) -> dict:
-    """PDF -> Pre-Delivery/<report no>.pdf, a line in PDI_Register.csv, and a row in
+    """PDF -> Pre-Delivery/PDF/<Mon-YYYY>/<date>/<report no>.pdf, a line in PDI_Register.csv, and a row in
     PDI_Log.xlsx (awaited). pdf=False skips the PDF and writes only the CSV + Excel log."""
     await ensure_table()
     st = odsync.Steps("pdi", rno)
@@ -316,7 +316,9 @@ async def od_sync(rno: str, dedupe: bool = False, pdf: bool = True) -> dict:
             if "WIL PDI report" in st.saved:
                 await db.execute("UPDATE pdi_reports SET wil_pdf_path=$1 WHERE report_no=$2", wpath, rno)
         else:
-            path = f"{ONEDRIVE_BASE}/Pre-Delivery/{dfold}/{safe}.pdf"
+            # File under Pre-Delivery/PDF/<Mon-YYYY>/<date>/ to match the other streams
+            # (Quality/PDF, Shearing/PDF, Inward/PDF) and the existing report folders.
+            path = f"{ONEDRIVE_BASE}/Pre-Delivery/PDF/{dfold}/{safe}.pdf"
             if pdf:
                 await st.run("PDF report", graph.upload_file(token, path, build_pdi_pdf(rep, PDI_TOL),
                                                              "application/pdf"))
