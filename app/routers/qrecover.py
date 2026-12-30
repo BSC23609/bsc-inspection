@@ -1374,8 +1374,28 @@ async def inward_dropdups(token: str = Query(""), step: str = Query("preview")):
     from . import coil as K
     from .. import odsync
     tok = await graph.get_token()
-    data = {r["Ref"]: r for r in json.loads(await graph.read_text(tok, INWARD_IMPORT_JSON) or "[]")}
     iid = await graph.get_item_id(tok, K.INWARD_XLSX)
+    if step == "sheetinfo":          # read-only: what sits around the table on its worksheet
+        import httpx
+        base = f"{graph._GRAPH}/users/{graph.USER_ID}/drive/items/{iid}/workbook"
+        h = {"Authorization": f"Bearer {tok}"}
+        info = {}
+        async with httpx.AsyncClient(timeout=60) as cl:
+            ws = (await cl.get(f"{base}/tables/{K.INWARD_TABLE}/worksheet", headers=h)).json()
+            info["worksheet"] = ws.get("name")
+            info["table_range"] = (await cl.get(f"{base}/tables/{K.INWARD_TABLE}/range?$select=address", headers=h)).json().get("address")
+            wsn = ws.get("id") or ws.get("name")
+            info["used_range"] = (await cl.get(f"{base}/worksheets/{wsn}/usedRange?$select=address", headers=h)).json().get("address")
+            tl = (await cl.get(f"{base}/worksheets/{wsn}/tables", headers=h)).json().get("value", [])
+            info["tables_on_sheet"] = []
+            for t in tl:
+                a = (await cl.get(f"{base}/tables/{t['id']}/range?$select=address", headers=h)).json().get("address")
+                info["tables_on_sheet"].append({"name": t.get("name"), "address": a})
+            sheets = (await cl.get(f"{base}/worksheets?$select=name,visibility", headers=h)).json().get("value", [])
+            info["sheets"] = sheets
+            info["all_tables"] = [{"name": t.get("name")} for t in (await cl.get(f"{base}/tables", headers=h)).json().get("value", [])]
+        return JSONResponse(jsonable_encoder({"ok": True, "step": "sheetinfo", **info}))
+    data = {r["Ref"]: r for r in json.loads(await graph.read_text(tok, INWARD_IMPORT_JSON) or "[]")}
     cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
     hmap = xlsxlog.header_map(cols)
     rcol = hmap["ref"]
