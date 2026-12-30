@@ -4228,6 +4228,48 @@ async def breakdown_audit(token: str = Query(default=""), code: str = Query(defa
     return _json({"count": len(out), "showing_on_board": open_board, "breakdowns": out})
 
 
+@router.get("/breakdown/retime")
+async def breakdown_retime(token: str = Query(default=""), id: int = Query(...),
+                           raised: str = Query(default=""), closed: str = Query(default="")):
+    """Correct a breakdown's raise and/or close time (local IST), e.g. for a work order that
+    was left open and bulk-closed later so its downtime is wrong. Admin token only.
+      /maint/breakdown/retime?token=<AGENT_TOKEN>&id=15&closed=2026-10-28T13:17
+      ...&raised=2026-10-28T11:09&closed=2026-10-28T13:17
+    Returns the before/after times and the recomputed working (downtime) hours."""
+    if not (AGENT_TOKEN and token == AGENT_TOKEN):
+        raise HTTPException(403, "Admins only")
+    await ensure_tables()
+
+    def _parse(s):
+        return datetime.fromisoformat(s.strip()[:16]).replace(tzinfo=IST)
+
+    sets, args = [], []
+    try:
+        if raised.strip():
+            args.append(_parse(raised)); sets.append(f"raised_at=${len(args)}")
+        if closed.strip():
+            args.append(_parse(closed)); sets.append(f"closed_at=${len(args)}")
+    except Exception:
+        raise HTTPException(400, "raised/closed must be ISO local time, e.g. 2026-10-28T13:17")
+    if not sets:
+        raise HTTPException(400, "pass raised= and/or closed=")
+    before = await db.fetchrow("SELECT raised_at, closed_at FROM maint_breakdowns WHERE id=$1", int(id))
+    if not before:
+        raise HTTPException(404, "breakdown not found")
+    args.append(int(id))
+    await db.execute(f"UPDATE maint_breakdowns SET {', '.join(sets)} WHERE id=${len(args)}", *args)
+    after = await db.fetchrow("SELECT raised_at, closed_at FROM maint_breakdowns WHERE id=$1", int(id))
+    try:
+        await _refresh_holidays()
+        wh = _working_hours(after["raised_at"], after["closed_at"])
+    except Exception:
+        wh = None
+    return {"ok": True, "id": int(id),
+            "before": {"raised": str(before["raised_at"])[:16], "closed": str(before["closed_at"])[:16]},
+            "after": {"raised": str(after["raised_at"])[:16], "closed": str(after["closed_at"])[:16]},
+            "working_hours": wh}
+
+
 @router.get("/breakdown/cleanup")
 async def breakdown_cleanup(token: str = Query(default=""), ids: str = Query(default=""),
                             code: str = Query(default=""), action: str = Query(default="close"),
