@@ -7,13 +7,18 @@ Read-only; aggregates existing tables (coil_inward, quality_inspection,
 shearing_inspection, pdi_reports). Small data volumes, so rows are fetched and
 aggregated in Python to keep the JSON-field handling simple and robust.
 """
+import csv
+import io
 import json
+from collections import defaultdict
 from datetime import date, datetime, timedelta
+import httpx
 from fastapi import APIRouter, Depends, Query, HTTPException
 from fastapi.responses import JSONResponse
 
-from .. import db
+from .. import db, graph
 from ..auth import require_employee
+from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
@@ -403,3 +408,104 @@ async def inspection_batch(q: str = Query(default=""), emp: dict = Depends(requi
 @router.get("/version")
 async def analysis_version():
     return _json({"build": ANALYSIS_BUILD})
+
+
+# ---------------------------------------------------------------------------
+# Final-inspection rejection objective (Quality Objectives, obj 8) — auto-fill
+#
+# Rejection % per month = (Shearing + CTL rejected pieces) / (Shearing + CTL
+# pieces PRODUCED).  Numerator comes from this app's inspection records
+# (rejection quantities); denominator from the SAP production feed
+# (dpr_lines.csv: completed output pieces, scrap excluded) — the same feed the
+# DPR is built from.  With write=1 it writes the FY row into the Quality
+# Objectives workbook (sheet "MONTHLY DATA", objective 8), month cells only.
+# ---------------------------------------------------------------------------
+REJOBJ_DRIVE = "b!Arkg84_l_kKKNfx9k5IVutR9-WKl53JMsihvSye-q8SJOxS8srRcRJ8W-QRDZx7f"
+REJOBJ_ITEM = "01HL5OBXLXS7G6W6LORFHY7NDTB6N7GZA7"   # 02 QUALITY OBJECTIVES.xlsx
+REJOBJ_SHEET = "MONTHLY DATA"
+REJOBJ_ROW = 13                                        # objective 8 row
+REJOBJ_COL = {1: "E", 2: "F", 3: "G", 4: "H", 5: "I", 6: "J",
+              7: "K", 8: "L", 9: "M", 10: "N", 11: "O", 12: "P"}
+DPR_LINES_CSV = "https://raw.githubusercontent.com/BSC23609/bsc-stock-data/main/dpr_lines.csv"
+
+
+def _sap_line(machname: str) -> str:
+    m = (machname or "").upper()
+    if "SHEAR" in m:
+        return "Shearing"
+    if "CTL" in m:
+        return "CTL"
+    return ""
+
+
+async def _sap_pieces_by_month(year: int) -> dict:
+    """{month:int -> produced pieces (Shearing+CTL)} from the SAP line feed.
+    Completed lines only (L_U_Status='C'), scrap output excluded."""
+    out = defaultdict(int)
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.get(DPR_LINES_CSV)
+        r.raise_for_status()
+        text = r.text
+    for row in csv.DictReader(io.StringIO(text)):
+        if not _sap_line(row.get("L_U_MachName")):
+            continue
+        if (row.get("L_U_Status") or "") != "C":
+            continue
+        desc = (str(row.get("L_U_OPDesrp") or "") + str(row.get("L_U_OPItem") or "")
+                + str(row.get("L_U_OPType") or "")).upper()
+        if "SCRAP" in desc:
+            continue
+        d = str(row.get("L_U_ProdDate") or "")
+        if len(d) < 7 or d[:4] != str(year):
+            continue
+        try:
+            mm = int(d[5:7])
+        except ValueError:
+            continue
+        out[mm] += int(_num(row.get("L_U_OutPcs")) or 0)
+    return out
+
+
+@router.get("/rejection-objective")
+async def rejection_objective(token: str = Query(default=""),
+                              year: int = Query(default=0),
+                              write: int = Query(default=0)):
+    """Compute (and optionally write) the final-inspection rejection objective row.
+    Auth by AGENT_TOKEN so it can run unattended from a scheduled job."""
+    if not (AGENT_TOKEN and token == AGENT_TOKEN):
+        raise HTTPException(status_code=403, detail="bad token")
+    y = year or date.today().year
+    d1, d2 = date(y, 1, 1), date(y, 12, 31)
+
+    rej = defaultdict(int)        # month -> rejected pieces (Shearing + CTL)
+    for tbl, dcol in (("quality_inspection", "log_date"), ("shearing_inspection", "log_date")):
+        rows = await db.fetch(
+            f"SELECT {dcol} AS d, payload FROM {tbl} WHERE {dcol} BETWEEN $1 AND $2", d1, d2)
+        for r in rows:
+            mstr = _month(r["d"])
+            if not mstr:
+                continue
+            mm = int(mstr[5:7])
+            rej[mm] += sum(int(_num(q) or 0) for _, q in _rejections(r["payload"]))
+
+    prod = await _sap_pieces_by_month(y)
+
+    months = []
+    for mm in range(1, 13):
+        rj, pc = int(rej.get(mm, 0)), int(prod.get(mm, 0))
+        pct = (rj / pc) if pc else None
+        months.append({"month": mm, "rejected": rj, "produced": pc,
+                       "pct": round(pct * 100, 2) if pct is not None else None})
+
+    wrote = None
+    if write:
+        gtok = await graph.get_token()
+        # one contiguous write E..P for the 12 month cells (blank where no production)
+        vals = [[(m["pct"] / 100.0) if m["pct"] is not None else "" for m in months]]
+        addr = f"{REJOBJ_COL[1]}{REJOBJ_ROW}:{REJOBJ_COL[12]}{REJOBJ_ROW}"
+        await graph.update_range_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, addr, vals)
+        wrote = addr
+
+    return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y,
+                  "basis": "SAP total production (completed output pcs, scrap excl)",
+                  "months": months, "wrote": wrote})

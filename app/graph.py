@@ -579,6 +579,20 @@ async def update_range(token: str, item_id: str, sheet: str, address: str, value
         raise RuntimeError(f"range patch {address} failed ({r.status_code}): {r.text[:200]}")
 
 
+async def update_range_drive(token: str, drive_id: str, item_id: str, sheet: str,
+                             address: str, values_2d: list):
+    """Like update_range but targets an explicit drive (not USER_ID's own drive), so the
+    app's application-level Graph token can write a range in a workbook on another user's
+    OneDrive. Values only — no format/width/table changes."""
+    url = (f"{_GRAPH}/drives/{drive_id}/items/{item_id}/workbook"
+           f"/worksheets('{sheet}')/range(address='{address}')")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=120) as c:
+        r = await c.patch(url, headers=headers, json={"values": values_2d})
+    if r.status_code >= 300:
+        raise RuntimeError(f"range patch {address} failed ({r.status_code}): {r.text[:200]}")
+
+
 async def autofit_columns(token: str, item_id: str, sheet: str):
     """Auto-fit every column on a worksheet's used range so no cell shows '#####' (too narrow).
     Formatting only — it changes no value and leaves the table definition untouched."""
