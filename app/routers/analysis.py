@@ -22,7 +22,7 @@ from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2026-12-30-v2-piece-rejection"
+ANALYSIS_BUILD = "2026-12-30-v3-rejobj-write"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
