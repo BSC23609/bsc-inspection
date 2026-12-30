@@ -445,6 +445,77 @@ async def import_rows(token: str = Query(""), step: str = Query("preview"), conf
 
 
 # ---------------------------------------------------------------------------
+# One-off tidy-up (Dec 2026): earlier recovery runs filed CTL report PDFs directly in
+# Quality/PDF/<YYYY-MM-DD>/<machine>/ (bare date folder, no month parent). Relocate each
+# into Quality/PDF/<Mon-YYYY>/<YYYY-MM-DD>/<machine>/ to match the live layout.
+#   preview  -> count the bare date folders and the files in them
+#   move     -> move the files (paged by skip/limit); a name clash in the destination is
+#               left in place and reported, never overwritten
+#   cleanup  -> delete the bare date folders (and machine sub-folders) left empty
+@router.get("/relocate-ctl")
+async def relocate_ctl(token: str = Query(""), step: str = Query("preview"),
+                       skip: int = Query(0), limit: int = Query(8)):
+    _auth(token)
+    from .. import odsync
+    tok = await graph.get_token()
+    root = f"{ONEDRIVE_BASE}/Quality/PDF"
+    date_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    kids = await graph.list_children(tok, root)
+    date_dirs = sorted([k for k in kids if k["is_folder"] and date_re.match(k["name"])],
+                       key=lambda k: k["name"])
+
+    if step == "cleanup":
+        removed = []
+        for d in date_dirs:
+            empty = True
+            for mc in await graph.list_children_by_id(tok, d["id"]):
+                if mc["is_folder"]:
+                    if await graph.list_children_by_id(tok, mc["id"]):
+                        empty = False
+                    else:
+                        await graph.delete_item(tok, mc["id"])
+                else:
+                    empty = False
+            if empty:
+                await graph.delete_item(tok, d["id"]); removed.append(d["name"])
+        return JSONResponse({"ok": True, "removed_empty_date_folders": len(removed), "removed": removed})
+
+    page = date_dirs[skip:skip + limit]
+    moved, skipped, errs, detail = 0, [], [], []
+    for d in page:
+        dname = d["name"]
+        month = odsync.month_folder(dname)
+        dmoved = 0
+        for mc in await graph.list_children_by_id(tok, d["id"]):
+            if not mc["is_folder"]:
+                continue
+            existing, dest_id = set(), None
+            if step == "move":
+                await graph.create_folder(tok, f"{root}/{month}", dname)
+                await graph.create_folder(tok, f"{root}/{month}/{dname}", mc["name"])
+                dest_id = await graph.get_item_id(tok, f"{root}/{month}/{dname}/{mc['name']}")
+                existing = {c["name"] for c in (await graph.list_children_by_id(tok, dest_id) if dest_id else [])}
+            for f in await graph.list_children_by_id(tok, mc["id"]):
+                if f["is_folder"]:
+                    continue
+                if step == "move":
+                    if f["name"] in existing or not dest_id:
+                        skipped.append(f"{dname}/{mc['name']}/{f['name']}"); continue
+                    if await graph.move_item(tok, f["id"], dest_id):
+                        moved += 1; dmoved += 1
+                    else:
+                        errs.append(f"{dname}/{mc['name']}/{f['name']}")
+                else:
+                    moved += 1; dmoved += 1
+        detail.append({"date": dname, "to": month, "files": dmoved})
+    return JSONResponse({"ok": not errs, "date_folders_total": len(date_dirs),
+                         "processed": len(page), "moved": moved,
+                         "skipped_dupe": len(skipped), "skipped_sample": skipped[:25],
+                         "errors": errs[:25], "detail": detail,
+                         "remaining": max(0, len(date_dirs) - (skip + limit))})
+
+
+# ---------------------------------------------------------------------------
 # Coil-number corrections (Dec 2026): log rows saved under a mistyped coil number.
 # Each entry: (date, coil number as typed in the log, SAP coil number to use).
 COIL_FIXES = [
