@@ -744,8 +744,11 @@ async def shear_fix(token: str = Query(""), step: str = Query("preview")):
         if not r or _norm(r["batch_number"]) != _norm(old):
             rec["skip"] = f"record batch is {r and r['batch_number']!r}"; out.append(rec); continue
         old_fn = r["file_name"] or ""
-        hits = [i for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, fcol) or "") == old_fn]
-        rec.update({"log_date": str(r["log_date"]), "old_file": old_fn, "log_rows": [i + 2 for i in hits]})
+        hits = [i for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, fcol) or "") == old_fn
+                or (_norm(xlsxlog.cell_at(x, bcol)) == _norm(old)
+                    and xlsxlog.date_part(xlsxlog.cell(x, hmap, "Date")) == str(r["log_date"]))]
+        log_files = [str(xlsxlog.cell_at(rows[i], fcol) or "") for i in hits]
+        rec.update({"log_date": str(r["log_date"]), "old_file": old_fn, "log_rows": [i + 2 for i in hits], "log_files": log_files})
         if step == "apply":
             p = r["payload"]; p = json.loads(p) if isinstance(p, str) else dict(p or {})
             p["batch_number"] = new
@@ -760,11 +763,11 @@ async def shear_fix(token: str = Query(""), step: str = Query("preview")):
                 vals[fcol] = new_fn; vals[bcol] = new
                 await graph.update_table_row(tok, iid, S.SHEAR_TABLE, i, vals)
             removed = False
-            if old_fn and old_fn != new_fn:
-                dfold = odsync.month_date(r["log_date"])
-                oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Shearing/PDF/{dfold}/{old_fn}.pdf")
+            dfold = odsync.month_date(r["log_date"])
+            for ofn in {old_fn, *log_files} - {"", new_fn}:
+                oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Shearing/PDF/{dfold}/{ofn}.pdf")
                 if oid:
-                    removed = await graph.delete_item(tok, oid)
+                    removed = (await graph.delete_item(tok, oid)) or removed
             rec.update({"new_file": new_fn, "old_pdf_removed": removed, "sync": res})
         out.append(rec)
     return JSONResponse(jsonable_encoder({"ok": True, "step": step, "fixes": out}))
