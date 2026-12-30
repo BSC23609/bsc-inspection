@@ -1559,3 +1559,25 @@ async def inward_relabel(token: str = Query(""), step: str = Query("preview")):
             K._bust_legacy_cache()
         out.append(o)
     return JSONResponse({"ok": True, "step": step, "items": out})
+
+
+@router.get("/pdi-dump")
+async def pdi_dump(token: str = Query("")):
+    """Read-only: write every PDI report (header + items) to Quality/pdi_dump.json for reconciliation."""
+    _auth(token)
+    rows = await db.fetch("SELECT report_no, report_date, customer, inspected_by, wheels_india, items, wil_meta, "
+                          "created_at FROM pdi_reports ORDER BY report_date, report_no")
+    out = []
+    for r in rows:
+        d = dict(r)
+        for k in ("items", "wil_meta"):
+            if isinstance(d.get(k), str):
+                try:
+                    d[k] = json.loads(d[k])
+                except Exception:
+                    pass
+        out.append(d)
+    tok = await graph.get_token()
+    await graph.upload_file(tok, f"{ONEDRIVE_BASE}/Quality/pdi_dump.json",
+                            json.dumps(jsonable_encoder(out)).encode(), "application/json")
+    return JSONResponse({"ok": True, "reports": len(out)})
