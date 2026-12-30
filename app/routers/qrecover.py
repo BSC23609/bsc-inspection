@@ -1423,11 +1423,28 @@ async def inward_dropdups(token: str = Query(""), step: str = Query("preview")):
         return JSONResponse({"ok": True, "step": "preview", "deletable": len(ok),
                              "not_deletable": [p for p in plan if len(p["backfill_row"]) != 1], "plan": plan})
     removed, pdfs = 0, 0
+    import httpx
+    base = f"{graph._GRAPH}/users/{graph.USER_ID}/drive/items/{iid}/workbook"
+    h = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=60) as cl:     # a filter on the table blocks row deletes; clearing it only changes the view
+        await cl.post(f"{base}/tables/{K.INWARD_TABLE}/clearFilters", headers=h, json={})
     for p in sorted(ok, key=lambda p: p["backfill_row"][0], reverse=True):
         i = p["backfill_row"][0] - 2
         pr = K._inward_record(rows[i], hmap)
         try:
-            await graph.delete_table_row(tok, iid, K.INWARD_TABLE, i)
+            live = await graph.get_table_row(tok, iid, K.INWARD_TABLE, i)   # never delete a row that moved
+            if str(xlsxlog.cell_at(live, rcol) or "").strip() != p["ref"]:
+                raise RuntimeError(f"row {i+2} now holds {xlsxlog.cell_at(live, rcol)!r}, not {p['ref']} - stopped")
+            try:
+                await graph.delete_table_row(tok, iid, K.INWARD_TABLE, i)
+            except RuntimeError as e1:
+                if "409" not in str(e1):
+                    raise
+                async with httpx.AsyncClient(timeout=60) as cl:   # fallback: delete the row's cells inside the table
+                    r = await cl.post(f"{base}/worksheets('Sheet1')/range(address='A{i+2}:U{i+2}')/delete",
+                                      headers=h, json={"shift": "Up"})
+                if r.status_code >= 300:
+                    raise RuntimeError(f"{e1} | range delete failed ({r.status_code}): {r.text[:200]}")
         except Exception as e:
             K._bust_legacy_cache()
             return JSONResponse({"ok": False, "rows_removed": removed, "pdfs_removed": pdfs,
