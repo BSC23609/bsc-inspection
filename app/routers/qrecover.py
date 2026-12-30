@@ -1384,6 +1384,8 @@ async def inward_dropdups(token: str = Query(""), step: str = Query("preview")):
         return str(xlsxlog.cell_at(x, j) or "").strip() if j is not None else ""
     plan = []
     for rid, d, old, new, dup_ref in INWARD_DUPES:
+        if new in ("26300805",):        # original (NE9838, two rows that day) was not relabelled - keep this report
+            continue
         src = data.get(dup_ref)
         same_ref = [i for i, x in enumerate(rows) if c(x, "ref") == dup_ref]
         match = [i for i in same_ref if src and c(rows[i], "timestamp").startswith(src["Timestamp"][:10] + "T00:00:00")
