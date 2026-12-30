@@ -1357,24 +1357,9 @@ async def inward_dedupe(token: str = Query(""), step: str = Query("preview")):
                         await graph.delete_item(tok, oid)
         out.append(rec)
     if step == "apply":
-        # remove the duplicate backfilled rows (bottom-up so indexes stay valid) and their PDFs
-        cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
-        dup = {x[4]: x for x in INWARD_DUPES}
-        done_refs = {o["dup_ref"] for o in out if "skip" not in o}
-        idx = sorted([i for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, rcol) or "") in done_refs], reverse=True)
-        removed_rows, removed_pdfs = 0, 0
-        for i in idx:
-            ref = str(xlsxlog.cell_at(rows[i], rcol))
-            pr = K._inward_record(rows[i], hmap)
-            if await graph.delete_table_row(tok, iid, K.INWARD_TABLE, i):
-                removed_rows += 1
-            oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(pr.get('log_date'))}/{ref}.pdf")
-            if oid and await graph.delete_item(tok, oid):
-                removed_pdfs += 1
         K._bust_legacy_cache()
-        return JSONResponse(jsonable_encoder({"ok": True, "step": "apply", "relabelled": len(done_refs),
-                                              "dup_rows_removed": removed_rows, "dup_pdfs_removed": removed_pdfs,
-                                              "skipped": [o for o in out if "skip" in o]}))
+        return JSONResponse(jsonable_encoder({"ok": True, "step": "apply", "note": "relabel only; use /inward-dropdups to remove the backfilled rows",
+                                              "already_done": sum(1 for o in out if o.get("already"))}))
     return JSONResponse(jsonable_encoder({"ok": True, "step": step, "already_done": sum(1 for o in out if o.get("already")),
                                           "pairs": out}))
 
