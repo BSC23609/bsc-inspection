@@ -17,7 +17,7 @@ from ..auth import require_employee
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2026-10-29-v1-inspection-analysis"
+ANALYSIS_BUILD = "2026-12-30-v2-piece-rejection"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
@@ -307,17 +307,27 @@ async def inspection_data(
     # ---- monthly trend (defect-bearing records per stage) ----
     tr = {}
 
-    def _tr(m, stage, bad=False):
-        d0 = tr.setdefault((m, stage), {"month": m, "stage": stage, "records": 0, "bad": 0})
+    def _tr(m, stage, bad=False, rej_pcs=0, lot_pcs=0):
+        d0 = tr.setdefault((m, stage), {"month": m, "stage": stage, "records": 0, "bad": 0,
+                                        "rej_pcs": 0, "lot_pcs": 0})
         d0["records"] += 1
         if bad:
             d0["bad"] += 1
+        d0["rej_pcs"] += int(rej_pcs or 0)
+        d0["lot_pcs"] += int(lot_pcs or 0)
+
+    def _rejpcs(payload):
+        return sum(int(_num(q) or 0) for _, q in _rejections(payload))
     for r in inward:
         _tr(_month(r.get("log_date")), "Inward", _inward_flagged(r))
     for r in ctl:
-        _tr(_month(r.get("log_date")), "CTL", _rej_yes(r.get("rejection_flag")))
+        _tr(_month(r.get("log_date")), "CTL", _rej_yes(r.get("rejection_flag")),
+            rej_pcs=_rejpcs(r.get("payload")),
+            lot_pcs=_num(_payload(r.get("payload")).get("lot_size")) or 0)
     for r in shr:
-        _tr(_month(r.get("log_date")), "Shearing", _rej_yes(r.get("rejection_flag")))
+        _tr(_month(r.get("log_date")), "Shearing", _rej_yes(r.get("rejection_flag")),
+            rej_pcs=_rejpcs(r.get("payload")),
+            lot_pcs=_num(_payload(r.get("payload")).get("lot_size")) or 0)
     for r in pdi:
         items = r.get("items")
         if isinstance(items, str):
@@ -329,6 +339,7 @@ async def inspection_data(
     trend = sorted(tr.values(), key=lambda d: (d["month"], d["stage"]))
     for d0 in trend:
         d0["bad_pct"] = _pct(d0["bad"], d0["records"])
+        d0["rej_pct_pcs"] = _pct(d0["rej_pcs"], d0["lot_pcs"])
 
     return _json({"ok": True, "build": ANALYSIS_BUILD,
                   "from": d_from.isoformat(), "to": d_to.isoformat(),
