@@ -992,3 +992,85 @@ async def shear_import(token: str = Query(""), step: str = Query("preview"),
     from collections import Counter
     return JSONResponse({"ok": True, "step": "preview", "total": len(data), "log_rows": len(rows),
                          "actions": dict(Counter(p["action"] for p in plan)), "plan": plan})
+
+
+# ---------------------------------------------------------------------------
+# Shearing corrections (30-Dec-2026): the team's corrected sheet for 36 shearing runs.
+# Only the listed cells are overwritten in the log; every report PDF is rebuilt (replace).
+SHEAR_CORR_JSON = f"{ONEDRIVE_BASE}/Quality/Shearing_Corrections.json"
+
+
+@router.get("/shear-correct")
+async def shear_correct(token: str = Query(""), step: str = Query("preview"),
+                        skip: int = Query(0), limit: int = Query(6)):
+    _auth(token)
+    from . import shearing as S
+    from .. import odsync
+    from ..pdfgen import build_shearing_pdf
+    tok = await graph.get_token()
+    txt = await graph.read_text(tok, SHEAR_CORR_JSON)
+    if not txt:
+        raise HTTPException(404, "Shearing_Corrections.json not found")
+    data = json.loads(txt)
+    iid = await graph.get_item_id(tok, S.SHEAR_XLSX)
+    cols, rows = await graph.read_table(tok, iid, S.SHEAR_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    fcol, bcol = hmap["file"], hmap["batch"]
+    idx = {str(xlsxlog.cell_at(r, fcol) or "").strip(): i for i, r in enumerate(rows)}
+    neon = {}
+    try:
+        for r in await db.fetch("SELECT id, batch_number, log_date, file_name FROM shearing_inspection"):
+            neon.setdefault((_norm(r["batch_number"]), str(r["log_date"])[:10]), []).append(
+                {"id": r["id"], "file": r["file_name"]})
+    except Exception:
+        pass
+
+    def full(i):
+        r = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+        return ["" if v is None else v for v in r]
+
+    if step == "pdfs":
+        root = f"{ONEDRIVE_BASE}/Shearing/PDF"
+        done, errs = [], []
+        for rec in data[skip:skip + limit]:
+            i = idx.get(rec["File"])
+            if i is None:
+                errs.append({"file": rec["File"], "error": "log row not found"}); continue
+            path = f"{root}/{odsync.month_date(rec['Date'])}/{rec['File']}.pdf"
+            try:
+                pdf = build_shearing_pdf(S._slog_payload(full(i), hmap), f"L{i + 2}", S.MP_SPEC)
+                await graph.upload_file(tok, path, pdf, "application/pdf")
+                done.append(path.split("/PDF/", 1)[1])
+            except Exception as e:
+                errs.append({"file": rec["File"], "error": f"{type(e).__name__}: {str(e)[:200]}"})
+        return JSONResponse({"ok": not errs, "total": len(data), "saved": len(done), "files": done,
+                             "errors": errs, "remaining": max(0, len(data) - skip - limit)})
+
+    plan = []
+    for rec in data:
+        i = idx.get(rec["File"])
+        nk = (_norm(xlsxlog.cell_at(rows[i], bcol)), rec["Date"][:10]) if i is not None else None
+        item = {"file": rec["File"], "log_row": (i + 2) if i is not None else None,
+                "neon": neon.get(nk, []) if nk else [], "changes": {}}
+        if i is not None:
+            r = full(i)
+            for k, v in rec.get("set", {}).items():
+                j = hmap.get(k.strip().lower())
+                item["changes"][k] = "UNKNOWN COLUMN" if j is None else [r[j], v]
+        plan.append(item)
+    if step == "apply":
+        res = []
+        for rec, p in zip(data, plan):
+            if p["log_row"] is None or not rec.get("set"):
+                res.append({"file": p["file"], "result": "no change" if p["log_row"] else "NOT FOUND"}); continue
+            i = p["log_row"] - 2
+            r = full(i)
+            for k, v in rec["set"].items():
+                r[hmap[k.strip().lower()]] = v
+            await graph.update_table_row(tok, iid, S.SHEAR_TABLE, i, r)
+            res.append({"file": p["file"], "result": f"updated {len(rec['set'])} cells"})
+        return JSONResponse({"ok": True, "step": "apply", "rows": res})
+    return JSONResponse({"ok": True, "step": "preview", "total": len(data),
+                         "not_found": [p["file"] for p in plan if p["log_row"] is None],
+                         "with_neon": [p for p in plan if p["neon"]],
+                         "changed": [p for p in plan if p["changes"]]})
