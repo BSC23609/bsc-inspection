@@ -339,21 +339,69 @@ async def import_rows(token: str = Query(""), step: str = Query("preview"), conf
         hdr = Q.quality_headers()
         hmap = xlsxlog.header_map(hdr)
         root = f"{ONEDRIVE_BASE}/Quality/PDF"
-        done, errs = [], []
+        done, errs, cleaned = [], [], []
         for i, rec in enumerate(data[skip:skip + limit], start=skip):
             row = [rec.get(h, "") for h in hdr]
             payload = Q._qlog_payload(row, hmap)
             mc = re.sub(r"[^A-Za-z0-9-]", "", re.sub(r"\s+", "", rec.get("Machine No", ""))) or "CTL"
-            path = f"{root}/{odsync.date_folder(rec.get('Date'))}/{mc}/{rec['File Name']}.pdf"
+            # File under Mon-YYYY/YYYY-MM-DD/<machine>/ to match the live quality + shearing layout.
+            path = f"{root}/{odsync.month_date(rec.get('Date'))}/{mc}/{rec['File Name']}.pdf"
             try:
                 pdf = build_quality_pdf(payload, f"M{i + 1}", Q.MP_SPEC)
                 await graph.upload_file(tok, path, pdf, "application/pdf")
                 done.append(path.split("/PDF/", 1)[1])
+                # Remove the stray copy an earlier run left in the bare date folder (no month parent).
+                old = f"{root}/{odsync.date_folder(rec.get('Date'))}/{mc}/{rec['File Name']}.pdf"
+                try:
+                    oid = await graph.get_item_id(tok, old)
+                    if oid:
+                        await graph.delete_item(tok, oid)
+                        cleaned.append(old.split("/PDF/", 1)[1])
+                except Exception:
+                    pass
             except Exception as e:
                 errs.append({"file": rec.get("File Name"), "error": f"{type(e).__name__}: {str(e)[:200]}"})
         nxt = skip + limit
         return JSONResponse({"ok": not errs, "total": len(data), "saved": len(done), "errors": errs,
-                             "files": done, "remaining": max(0, len(data) - nxt)})
+                             "files": done, "cleaned_old": len(cleaned), "remaining": max(0, len(data) - nxt)})
+
+    if step == "enrichlog":
+        # Fill the team's readings into the EXISTING log rows for these coils (they were created
+        # from SAP with only partial data). Gaps only — an already-filled cell is never overwritten.
+        if confirm != "yes":
+            raise HTTPException(400, "add &confirm=yes")
+        iid = await graph.get_item_id(tok, Q.QUALITY_XLSX)
+        cols, rows = await graph.read_table(tok, iid, Q.QUALITY_TABLE)
+        hmap = xlsxlog.header_map(cols)
+        have_fn, have_cd = {}, {}
+        for i, r in enumerate(rows):
+            fn, cd = _imp_key(xlsxlog.cell(r, hmap, "File Name"), xlsxlog.cell(r, hmap, "Coil Number"),
+                              xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date")))
+            if fn:
+                have_fn.setdefault(fn, i)
+            have_cd.setdefault(cd, i)
+        updated, not_found = [], []
+        for rec in data[skip:skip + limit]:
+            fn, cd = _imp_key(rec.get("File Name"), rec.get("Coil Number"), rec.get("Date"))
+            i = have_fn.get(fn, have_cd.get(cd))
+            if i is None:
+                not_found.append(rec.get("File Name")); continue
+            row = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+            row = ["" if v is None else v for v in row]
+            filled = 0
+            for k, v in rec.items():
+                j = hmap.get(k.strip().lower())
+                if j is None or v in ("", None):
+                    continue
+                if row[j] in ("", None):          # fill gaps only; never overwrite existing log data
+                    row[j] = v; filled += 1
+            if filled:
+                await graph.update_table_row(tok, iid, Q.QUALITY_TABLE, i, row)
+                updated.append({"file": rec.get("File Name"), "filled": filled})
+        nxt = skip + limit
+        return JSONResponse({"ok": True, "total": len(data), "updated": len(updated),
+                             "not_found": len(not_found), "sample": updated[:15],
+                             "remaining": max(0, len(data) - nxt)})
 
     iid = await graph.get_item_id(tok, Q.QUALITY_XLSX)
     cols, rows = await graph.read_table(tok, iid, Q.QUALITY_TABLE)
