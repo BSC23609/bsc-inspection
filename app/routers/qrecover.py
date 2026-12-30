@@ -819,3 +819,89 @@ async def shear_fix(token: str = Query(""), step: str = Query("preview")):
             rec.update({"new_file": new_fn, "old_pdf_removed": removed, "sync": res})
         out.append(rec)
     return JSONResponse(jsonable_encoder({"ok": True, "step": step, "fixes": out}))
+
+
+# ---------------------------------------------------------------------------
+# Shearing backfill (Dec 2026): team-entered readings for shearing runs with no report
+# (new rows) and for PENDING log rows that had no readings (updated in place).
+SHEAR_IMPORT_JSON = f"{ONEDRIVE_BASE}/Quality/Shearing_Import.json"
+
+
+@router.get("/shear-import")
+async def shear_import(token: str = Query(""), step: str = Query("preview"),
+                       skip: int = Query(0), limit: int = Query(12)):
+    _auth(token)
+    from . import shearing as S
+    from .. import odsync
+    from ..pdfgen import build_shearing_pdf
+    tok = await graph.get_token()
+    txt = await graph.read_text(tok, SHEAR_IMPORT_JSON)
+    if not txt:
+        raise HTTPException(404, "Shearing_Import.json not found")
+    data = json.loads(txt)
+    iid = await graph.get_item_id(tok, S.SHEAR_XLSX)
+    cols, rows = await graph.read_table(tok, iid, S.SHEAR_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    fcol, bcol = hmap["file"], hmap["batch"]
+    sheet_cols = [hmap[k] for k in hmap if k.startswith("sheet ") and ("width" in k or "diag" in k)]
+
+    def has_read(r):
+        return any(str(xlsxlog.cell_at(r, j) or "").strip() for j in sheet_cols)
+
+    def find(rec):
+        fns = {str(xlsxlog.cell_at(r, fcol) or ""): i for i, r in enumerate(rows)}
+        if rec["File"] in fns:
+            return fns[rec["File"]], "exists"
+        if rec.get("_match") and rec["_match"] in fns:
+            return fns[rec["_match"]], "pending"
+        for i, r in enumerate(rows):
+            if (_norm(xlsxlog.cell_at(r, bcol)) == _norm(rec["Batch"])
+                    and xlsxlog.date_part(xlsxlog.cell(r, hmap, "Date")) == rec["Date"][:10]
+                    and not has_read(r)):
+                return i, "pending"
+        return None, "new"
+
+    if step == "pdfs":
+        root = f"{ONEDRIVE_BASE}/Shearing/PDF"
+        done, errs = [], []
+        for rec in data[skip:skip + limit]:
+            i, how = find(rec)
+            if i is None or how != "exists":
+                errs.append({"file": rec["File"], "error": f"log row not imported yet ({how})"}); continue
+            r = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+            payload = S._slog_payload(r, hmap)
+            path = f"{root}/{odsync.month_date(rec['Date'])}/{rec['File']}.pdf"
+            try:
+                await graph.upload_file(tok, path, build_shearing_pdf(payload, f"L{i + 2}", S.MP_SPEC), "application/pdf")
+                done.append(path.split("/PDF/", 1)[1])
+            except Exception as e:
+                errs.append({"file": rec["File"], "error": f"{type(e).__name__}: {str(e)[:200]}"})
+        return JSONResponse({"ok": not errs, "total": len(data), "saved": len(done), "files": done,
+                             "errors": errs, "remaining": max(0, len(data) - skip - limit)})
+
+    plan = []
+    for rec in data:
+        i, how = find(rec)
+        plan.append({"file": rec["File"], "action": how, "log_row": (i + 2) if i is not None else None})
+    if step == "apply":
+        res = []
+        for rec, p in zip(data, plan):
+            vals = {k.strip().lower(): v for k, v in rec.items() if not k.startswith("_")}
+            if p["action"] == "exists":
+                res.append({**p, "result": "skipped (already imported)"}); continue
+            if p["action"] == "pending":
+                i = p["log_row"] - 2
+                row = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+                row = ["" if v is None else v for v in row]
+                for k, j in hmap.items():          # replace the whole row with the team's sheet
+                    row[j] = vals.get(k, "")
+                await graph.update_table_row(tok, iid, S.SHEAR_TABLE, i, row)
+                res.append({**p, "result": "updated"})
+            else:
+                row = [vals.get(str(c).strip().lower(), "") for c in cols]
+                await graph.add_table_row(tok, iid, S.SHEAR_TABLE, row)
+                res.append({**p, "result": "added"})
+        return JSONResponse({"ok": True, "step": "apply", "rows": res})
+    from collections import Counter
+    return JSONResponse({"ok": True, "step": "preview", "total": len(data), "log_rows": len(rows),
+                         "actions": dict(Counter(p["action"] for p in plan)), "plan": plan})
