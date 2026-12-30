@@ -1236,3 +1236,137 @@ async def inward_typofix(token: str = Query(""), step: str = Query("preview")):
     if step == "apply":
         K._bust_legacy_cache()
     return JSONResponse(jsonable_encoder({"ok": True, "step": step, "fixes": out}))
+
+
+# ---------------------------------------------------------------------------
+# Inward de-duplication (Dec 2026): 46 backfilled reports duplicated coils that already had a
+# genuine inward report under another number (Wuhan label no. / AM-NS batch / typo).
+# (original app id or None for log-only row, log date for log-only rows, number on the original,
+#  SAP coil number to give it, Ref of the duplicate backfilled row to remove)
+INWARD_DUPES = [
+    (187, None, "62241374", "561332028219", "561332028219_(27-11-2026)_Inward"),
+    (184, None, "62241702", "561332028285", "561332028285_(27-11-2026)_Inward"),
+    (185, None, "62241703", "561332028286", "561332028286_(27-11-2026)_Inward"),
+    (186, None, "62241718", "561332028301", "561332028301_(27-11-2026)_Inward"),
+    (189, None, "62241723", "561332028306", "561332028306_(28-11-2026)_Inward"),
+    (197, None, "62241714", "561332028298", "561332028298_(30-11-2026)_Inward"),
+    (198, None, "62241728", "561332028311", "561332028311_(30-11-2026)_Inward"),
+    (199, None, "62241739", "561332028322", "561332028322_(30-11-2026)_Inward"),
+    (195, None, "62241740", "561332028323", "561332028323_(30-11-2026)_Inward"),
+    (194, None, "62243378", "561332028688", "561332028688_(30-11-2026)_Inward"),
+    (196, None, "62243344", "561332028691", "561332028691_(30-11-2026)_Inward"),
+    (297, None, "62241735", "561332028318", "561332028318_(18-12-2026)_Inward"),
+    (317, None, "62241707", "561332028290", "561332028290_(24-12-2026)_Inward"),
+    (311, None, "62241716", "561332028299", "561332028299_(24-12-2026)_Inward"),
+    (316, None, "62241717", "561332028300", "561332028300_(24-12-2026)_Inward"),
+    (314, None, "62241731", "561332028314", "561332028314_(24-12-2026)_Inward"),
+    (310, None, "62241738", "561332028321", "561332028321_(24-12-2026)_Inward"),
+    (315, None, "62242586", "561332028586", "561332028586_(24-12-2026)_Inward"),
+    (313, None, "62243346", "561332028694", "561332028694_(24-12-2026)_Inward"),
+    (312, None, "62243347", "561332028695", "561332028695_(24-12-2026)_Inward"),
+    (325, None, "62241705", "561332028288", "561332028288_(25-12-2026)_Inward"),
+    (326, None, "62241715", "561332028297", "561332028297_(25-12-2026)_Inward"),
+    (338, None, "62241724", "561332028307", "561332028307_(25-12-2026)_Inward"),
+    (324, None, "62241730", "561332028313", "561332028313_(25-12-2026)_Inward"),
+    (335, None, "62241732", "561332028315", "561332028315_(25-12-2026)_Inward"),
+    (333, None, "62241737", "561332028320", "561332028320_(25-12-2026)_Inward"),
+    (336, None, "62241743", "561332028326", "561332028326_(25-12-2026)_Inward"),
+    (323, None, "62241744", "561332028327", "561332028327_(25-12-2026)_Inward"),
+    (334, None, "62243376", "561332028687", "561332028687_(25-12-2026)_Inward"),
+    (180, None, "62241708", "561332028291", "561332028291_(27-11-2026)_Inward"),
+    (181, None, "62241709", "561332028292", "561332028292_(27-11-2026)_Inward"),
+    (202, None, "62241371", "561332028217", "561332028217_(30-11-2026)_Inward"),
+    (200, None, "62241372", "561332028218", "561332028218_(30-11-2026)_Inward"),
+    (188, None, "62241722", "561332028305", "561332028305_(28-11-2026)_Inward"),
+    (182, None, "62241733", "561332028316", "561332028316_(27-11-2026)_Inward"),
+    (190, None, "62241745", "561332028328", "561332028328_(28-11-2026)_Inward"),
+    (191, None, "62243204", "561332028654", "561332028654_(28-11-2026)_Inward"),
+    (339, None, "62243343", "561332028690", "561332028690_(25-12-2026)_Inward"),
+    (337, None, "62243379", "5613320286989", "5613320286989_(25-12-2026)_Inward"),
+    (None, '2026-03-25', "V87941", "CNE65920", "CNE65920_(25-03-2026)_Inward"),
+    (None, '2026-04-01', "NE9838", "26300805", "26300805_(04-04-2026)_Inward"),
+    (None, '2026-04-01', "NF0277", "J86055", "J86055_(04-04-2026)_Inward"),
+    (None, '2026-04-01', "NF0673", "J86056", "J86056_(04-04-2026)_Inward"),
+    (None, '2026-04-10', "NE35038", "NE135938", "NE135938_(10-04-2026)_Inward"),
+    (None, '2026-04-24', "NF00341", "NE003041", "NE003041_(25-04-2026)_Inward"),
+    (None, '2026-05-30', "26558235", "26558220", "26558220_(30-05-2026)_Inward"),
+]
+
+
+@router.get("/inward-dedupe")
+async def inward_dedupe(token: str = Query(""), step: str = Query("preview")):
+    _auth(token)
+    from . import coil as K
+    from .. import odsync
+    from ..pdfgen import build_coil_pdf
+    tok = await graph.get_token()
+    iid = await graph.get_item_id(tok, K.INWARD_XLSX)
+    cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    rcol, bcol = hmap["ref"], hmap["batch no"]
+    out = []
+    for rid, d, old, new, dup_ref in INWARD_DUPES:
+        rec = {"new": new, "old": old, "id": rid, "dup_ref": dup_ref}
+        rec["dup_rows"] = [i + 2 for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, rcol) or "") == dup_ref]
+        if rid:
+            r = await db.fetchrow("SELECT id, batch_number, file_name, log_date FROM coil_inward WHERE id=$1", rid)
+            if not r or _norm(r["batch_number"]) != _norm(old):
+                rec["skip"] = f"original batch is {r and r['batch_number']!r}"; out.append(rec); continue
+            rec["orig"] = r["file_name"]
+            if step == "apply":
+                old_fn = r["file_name"] or ""
+                await db.execute("UPDATE coil_inward SET batch_number=$1, file_name=NULL WHERE id=$2", new, rid)
+                await K.od_sync(rid, excel=True, pdf=True, excel_update_ref=old_fn)
+                nf = await db.fetchval("SELECT file_name FROM coil_inward WHERE id=$1", rid)
+                if old_fn and old_fn != nf:
+                    oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(r['log_date'])}/{old_fn}.pdf")
+                    if oid:
+                        await graph.delete_item(tok, oid)
+                rec["orig_new"] = nf
+        else:
+            hits = [i for i, x in enumerate(rows)
+                    if _norm(K._inward_record(x, hmap).get("batch_number")) == _norm(old)
+                    and str(K._inward_record(x, hmap).get("log_date"))[:10] == d]
+            rec["orig_rows"] = [i + 2 for i in hits]
+            if len(hits) != 1:
+                rec["skip"] = f"{len(hits)} original rows match"; out.append(rec); continue
+            i = hits[0]
+            row = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+            row = ["" if v is None else v for v in row]
+            old_ref = str(row[rcol] or "")
+            tail = old_ref[old_ref.index("_("):] if "_(" in old_ref else f"_({d[8:10]}-{d[5:7]}-{d[:4]})_Inward"
+            new_ref = f"{new}{tail}"
+            rec["orig"], rec["orig_new"] = old_ref, new_ref
+            if step == "apply":
+                row[rcol] = new_ref; row[bcol] = new
+                await graph.update_table_row(tok, iid, K.INWARD_TABLE, i, row)
+                pr = K._inward_record(row, hmap); pr.setdefault("id", "")
+                ci, si = await K._coil_imgs(tok, pr)
+                dfold = odsync.month_date(pr.get("log_date"))
+                await graph.upload_file(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{dfold}/{new_ref}.pdf",
+                                        build_coil_pdf(pr, ci, si), "application/pdf")
+                if old_ref and old_ref != new_ref:
+                    oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{dfold}/{old_ref}.pdf")
+                    if oid:
+                        await graph.delete_item(tok, oid)
+        out.append(rec)
+    if step == "apply":
+        # remove the duplicate backfilled rows (bottom-up so indexes stay valid) and their PDFs
+        cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
+        dup = {x[4]: x for x in INWARD_DUPES}
+        done_refs = {o["dup_ref"] for o in out if "skip" not in o}
+        idx = sorted([i for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, rcol) or "") in done_refs], reverse=True)
+        removed_rows, removed_pdfs = 0, 0
+        for i in idx:
+            ref = str(xlsxlog.cell_at(rows[i], rcol))
+            pr = K._inward_record(rows[i], hmap)
+            if await graph.delete_table_row(tok, iid, K.INWARD_TABLE, i):
+                removed_rows += 1
+            oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(pr.get('log_date'))}/{ref}.pdf")
+            if oid and await graph.delete_item(tok, oid):
+                removed_pdfs += 1
+        K._bust_legacy_cache()
+        return JSONResponse(jsonable_encoder({"ok": True, "step": "apply", "relabelled": len(done_refs),
+                                              "dup_rows_removed": removed_rows, "dup_pdfs_removed": removed_pdfs,
+                                              "skipped": [o for o in out if "skip" in o]}))
+    return JSONResponse(jsonable_encoder({"ok": True, "step": step, "pairs": out}))
