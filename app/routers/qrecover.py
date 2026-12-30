@@ -1401,7 +1401,12 @@ async def inward_dropdups(token: str = Query(""), step: str = Query("preview")):
     for p in sorted(ok, key=lambda p: p["backfill_row"][0], reverse=True):
         i = p["backfill_row"][0] - 2
         pr = K._inward_record(rows[i], hmap)
-        await graph.delete_table_row(tok, iid, K.INWARD_TABLE, i)
+        try:
+            await graph.delete_table_row(tok, iid, K.INWARD_TABLE, i)
+        except Exception as e:
+            K._bust_legacy_cache()
+            return JSONResponse({"ok": False, "rows_removed": removed, "pdfs_removed": pdfs,
+                                 "failed_at": p["ref"], "row": i + 2, "error": str(e)[:400]})
         removed += 1
         if p["delete_pdf"]:
             oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(pr.get('log_date'))}/{p['ref']}.pdf")
