@@ -950,6 +950,22 @@ async def shear_import(token: str = Query(""), step: str = Query("preview"),
         return JSONResponse({"ok": not errs, "total": len(data), "saved": len(done), "files": done,
                              "errors": errs, "remaining": max(0, len(data) - skip - limit)})
 
+    if step == "setqc":
+        # QC inspector by inspection date: Vignesh up to 30-06-2026, Surya from 01-07-2026.
+        qc_col = hmap["qc name"]
+        res = []
+        for rec in data:
+            i, how = find(rec)
+            if i is None or how != "exists":
+                res.append({"file": rec["File"], "result": f"not found ({how})"}); continue
+            name = "Vignesh" if rec["Date"][:10] <= "2026-06-30" else "Surya"
+            row = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+            row = ["" if v is None else v for v in row]
+            row[qc_col] = name
+            await graph.update_table_row(tok, iid, S.SHEAR_TABLE, i, row)
+            res.append({"file": rec["File"], "qc": name})
+        return JSONResponse({"ok": True, "step": "setqc", "rows": res})
+
     plan = []
     for rec in data:
         i, how = find(rec)
