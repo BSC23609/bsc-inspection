@@ -291,6 +291,46 @@ def _key(rec):
             str(rec.get("log_date") or "")[:10])
 
 
+@router.get("/admin/backfill-log")
+async def coil_backfill_log(token: str = Query(default=""), limit: int = Query(default=25),
+                            skip: int = Query(default=0)):
+    """Append InwardLog rows for DB records missing from the Excel log (deduped by file name;
+    no PDF regen). Idempotent — re-runnable; follow next_url until remaining=0.
+    /coil/admin/backfill-log?token=<AGENT_TOKEN>"""
+    if token != AGENT_TOKEN:
+        raise HTTPException(403, "bad token")
+    await ensure_table()
+    limit = max(1, min(int(limit or 25), 50))
+    skip = max(0, int(skip or 0))
+    total = await db.fetchval("SELECT count(*) FROM coil_inward")
+    recs = await db.fetch("SELECT id, file_name FROM coil_inward ORDER BY id LIMIT $1 OFFSET $2",
+                          limit, skip)
+    tok = await graph.get_token()
+    item_id = await graph.require_item_id(tok, INWARD_XLSX)
+    existing = {str(x).strip() for x in await graph.column_values(tok, item_id, INWARD_TABLE, 0)}
+    added, skipped, errs = 0, 0, []
+    for r in recs:
+        r = dict(r)
+        fn = (r.get("file_name") or "").strip()
+        if fn and fn in existing:
+            skipped += 1
+            continue
+        try:
+            await od_sync(r["id"], excel=True, pdf=False, dedupe=True)
+            added += 1
+            if fn:
+                existing.add(fn)
+        except Exception as e:
+            errs.append({"id": r["id"], "error": str(e)[:200]})
+    done_through = skip + len(recs)
+    remaining = max(0, (total or 0) - done_through)
+    nxt = (f"https://qms.bharatsteels.in/coil/admin/backfill-log?token={token}"
+           f"&limit={limit}&skip={done_through}")
+    return {"ok": not errs, "records_total": total, "done_through": done_through,
+            "remaining": remaining, "added": added, "skipped": skipped, "errors": errs,
+            "next_url": (nxt if remaining > 0 else None)}
+
+
 @router.get("/list")
 async def coil_list(emp: dict = Depends(require_employee)):
     await ensure_table()

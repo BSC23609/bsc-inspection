@@ -1,0 +1,51 @@
+name: Backfill logs from DB (nightly + on demand)
+
+# Appends into the 4 OneDrive Excel logs (Inward, Quality, Shearing, Pre-Delivery) any
+# inspection/report that exists in the database (and as a PDF) but whose Excel-log row a
+# live save missed. Deduped and idempotent — never writes a PDF, never duplicates a row.
+# Then re-sorts the logs by Date so the appended rows land in order. Runs every night so
+# the logs can never silently fall behind the reports again.
+on:
+  schedule:
+    - cron: "40 19 * * *"   # 19:40 UTC = 01:10 IST (runs before the 01:47 IST log-sort)
+  workflow_dispatch: {}
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Reconcile all 4 logs with the database
+        run: |
+          TOK="BSC@123"
+          echo '## Log backfill' >> "$GITHUB_STEP_SUMMARY"
+          loop() {   # $1 = paged backfill endpoint path
+            local skip=0 added_total=0
+            for i in $(seq 1 1000); do
+              resp=$(curl -fsS --max-time 120 -G "https://qms.bharatsteels.in$1" \
+                       --data-urlencode "token=$TOK" \
+                       --data-urlencode "limit=25" \
+                       --data-urlencode "skip=$skip" || echo '{}')
+              added=$(echo "$resp" | jq -r '.added // .ok_count // 0' 2>/dev/null || echo 0)
+              remaining=$(echo "$resp" | jq -r '.remaining // 0' 2>/dev/null || echo 0)
+              nextskip=$(echo "$resp" | jq -r '.done_through // 0' 2>/dev/null || echo 0)
+              added_total=$((added_total + added))
+              echo "$1 skip=$skip added=$added remaining=$remaining"
+              if [ "$remaining" = "0" ] || [ "$nextskip" = "0" ] || [ "$nextskip" = "$skip" ]; then break; fi
+              skip=$nextskip; sleep 1
+            done
+            echo "- \`$1\`: added $added_total" >> "$GITHUB_STEP_SUMMARY"
+          }
+          loop /quality/admin/backfill-log
+          loop /shearing/admin/backfill-log
+          loop /coil/admin/backfill-log
+          pdi=$(curl -fsS --max-time 300 -G "https://qms.bharatsteels.in/pdi/admin/sync-log" \
+                  --data-urlencode "token=$TOK" --data-urlencode "limit=0" || echo '{}')
+          echo "pdi: $pdi"
+          echo "- \`pdi/sync-log\`: $pdi" >> "$GITHUB_STEP_SUMMARY"
+          echo '--- re-sort logs by Date ---'
+          for c in inward quality shearing pdi; do
+            curl -fsS --max-time 300 -G "https://qms.bharatsteels.in/admin/sort-logs" \
+              --data-urlencode "token=$TOK" --data-urlencode "cat=$c" --data-urlencode "dry=0" \
+              && echo "" || echo "sort $c failed"
+          done
