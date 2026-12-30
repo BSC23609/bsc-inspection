@@ -1463,3 +1463,56 @@ def _num_close(a, b, tol=0.001):
         return abs(float(a) - float(b)) <= tol
     except Exception:
         return str(a).strip() == str(b).strip()
+
+
+INWARD_PHOTO_ZIPS = [f"{ONEDRIVE_BASE}/Quality/inward_photos_part{i}.zip" for i in (1, 2, 3)]
+
+
+@router.get("/inward-photos")
+async def inward_photos(token: str = Query(""), part: int = Query(1), step: str = Query("preview"),
+                        skip: int = Query(0), limit: int = Query(12)):
+    """Attach the GRPO coil/sticker photos (checked against each coil's number) to backfilled inward
+    reports: upload them to Inward/Photos/<Ref>/ and rebuild that report's PDF with the photos.
+    Only touches reports listed in the part's manifest; a Ref must have exactly one log row."""
+    _auth(token)
+    import zipfile
+    from . import coil as K
+    from .. import odsync
+    from ..pdfgen import build_coil_pdf
+    if part not in (1, 2, 3):
+        raise HTTPException(400, "part 1-3")
+    tok = await graph.get_token()
+    zid = await graph.get_item_id(tok, INWARD_PHOTO_ZIPS[part - 1])
+    z = zipfile.ZipFile(io.BytesIO(await graph.download_item(tok, zid)))
+    man = json.loads(z.read("manifest.json"))
+    iid = await graph.get_item_id(tok, K.INWARD_XLSX)
+    cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    rc = hmap["ref"]
+    idx = {}
+    for i, x in enumerate(rows):
+        idx.setdefault(str(xlsxlog.cell_at(x, rc) or "").strip(), []).append(i)
+    if step != "apply":
+        bad = [e["ref"] for e in man if len(idx.get(e["ref"], [])) != 1]
+        return JSONResponse({"ok": not bad, "part": part, "reports": len(man), "not_single_row": bad})
+    done, errs = [], []
+    for e in man[skip:skip + limit]:
+        ii = idx.get(e["ref"], [])
+        if len(ii) != 1:
+            errs.append({"ref": e["ref"], "error": f"{len(ii)} log rows"}); continue
+        r = list(rows[ii[0]]) + [""] * (len(cols) - len(rows[ii[0]]))
+        pr = K._inward_record(r, hmap)
+        pr.setdefault("id", "")
+        try:
+            imgs = {}
+            for k in ("coil", "sticker"):
+                if e.get(k):
+                    b = z.read(e[k]); imgs[k] = b
+                    await graph.upload_file(tok, f"{ONEDRIVE_BASE}/Inward/Photos/{e['ref']}/{k}_photo.jpg", b, "image/jpeg")
+            path = f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(pr.get('log_date'))}/{e['ref']}.pdf"
+            await graph.upload_file(tok, path, build_coil_pdf(pr, imgs.get("coil"), imgs.get("sticker")), "application/pdf")
+            done.append(e["ref"])
+        except Exception as ex:
+            errs.append({"ref": e["ref"], "error": f"{type(ex).__name__}: {str(ex)[:200]}"})
+    return JSONResponse({"ok": not errs, "part": part, "total": len(man), "saved": len(done),
+                         "errors": errs, "remaining": max(0, len(man) - skip - limit)})
