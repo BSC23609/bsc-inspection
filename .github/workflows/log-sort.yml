@@ -1,10 +1,13 @@
-name: Sort logs by Date (on demand)
+name: Sort logs by Date (nightly + on demand)
 
 # Reorders the 4 OneDrive inspection logs (Inward, Quality, Shearing, Pre-Delivery)
 # by their Date column — oldest at the top, newest at the bottom. Values-only reorder:
 # it never adds/removes rows or columns and never touches the live submit flow.
-# Run by hand only (no schedule). Use dry=1 first to preview without writing.
+# Runs automatically every night so backfilled/out-of-order rows get re-sorted without
+# anyone acting; can also be run by hand (use dry=1 first to preview without writing).
 on:
+  schedule:
+    - cron: "17 20 * * *"   # 20:17 UTC daily = 01:47 IST (low-traffic, nightly)
   workflow_dispatch:
     inputs:
       cat:

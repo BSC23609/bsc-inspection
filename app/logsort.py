@@ -117,10 +117,19 @@ async def sort_one(token: str, xlsx_path: str, table: str, dry: bool = False) ->
     if not anchor:
         return {"table": table, "ok": False, "error": "no body anchor"}
     sheet, top, left = anchor
-    start = graph.col_letter(left) + str(top)
-    end = graph.col_letter(left + width - 1) + str(top + len(body) - 1)
-    await graph.update_range(token, item_id, sheet, f"{start}:{end}", body)
-    info["range"] = f"{start}:{end}"
+    col_start = graph.col_letter(left)
+    col_end = graph.col_letter(left + width - 1)
+    # Write the reordered body in row-chunks. A single range PATCH of a wide log (e.g. the
+    # Quality log, ~316 cols x 1476 rows) exceeds Graph's limits and 504s, so cap each PATCH
+    # at ~60k cells. The full order is computed up front, so chunked writes land the same result.
+    chunk = max(1, 60000 // max(1, width))
+    for off in range(0, len(body), chunk):
+        part = body[off:off + chunk]
+        r1 = top + off
+        r2 = r1 + len(part) - 1
+        await graph.update_range(token, item_id, sheet, f"{col_start}{r1}:{col_end}{r2}", part)
+    info["range"] = f"{col_start}{top}:{col_end}{top + len(body) - 1}"
+    info["chunks"] = (len(body) + chunk - 1) // chunk
     return info
 
 
