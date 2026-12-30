@@ -3,7 +3,7 @@ dimensions, surface checks and auto out-of-spec flags. Same contract as the Node
 app: Neon table `pdi_reports`, auto report number BSCQMS-PRD-009-<DDMMYY>-<NN>,
 a CSV register on OneDrive and a per-report PDF."""
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Query, HTTPException
@@ -29,15 +29,44 @@ WIL_FOLDER = f"{ONEDRIVE_BASE}/WIL PRE-DELIVERY INSPECTION REPORT FOLDER"
 # Excel log, mirroring the Inward/Quality/Shearing logs (an Excel Table the app appends to).
 PDI_XLSX = f"{ONEDRIVE_BASE}/Pre-Delivery/PDI_Log.xlsx"
 PDI_TABLE = "PDILog"
-PDI_HEADERS = ["Report No", "Date", "Customer", "Items", "Inspected By",
-               "Reviewed By", "Approved By", "Created By", "Created At"]
+PDI_HEADERS = ["Report No", "Date", "Customer", "SO No", "Slip No", "Dispatch Date", "Make",
+               "Spec Thk", "Spec Width", "Spec Length", "Obs Thk", "Obs Width", "Obs Length",
+               "Qty", "Weight", "Line", "Water", "Colour", "Sticker", "Waviness",
+               "Inspected By", "Reviewed By", "Approved By", "Created By", "Created At", "Remarks"]
 
 
-def _pdi_row(rep: dict) -> list:
-    return [rep.get("report_no", ""), rep.get("report_date", ""), rep.get("customer", ""),
-            f"{len(rep.get('items') or [])} item(s)", rep.get("inspected_by", ""),
-            rep.get("reviewed_by", ""), rep.get("approved_by", ""), rep.get("created_by", ""),
-            rep.get("created_at", "")]
+def _item_blank(it: dict) -> bool:
+    if not isinstance(it, dict):
+        return True
+    vals = [it.get(k) for k in ("so", "slip", "qty", "wt", "make")]
+    return not any(str(v or "").strip() for v in vals)
+
+
+def _pdi_rows(rep: dict, date_val=None) -> list:
+    """One log row per inspected item (SO line) of a report — full details, like the other logs."""
+    head = [rep.get("report_no", ""), date_val if date_val is not None else rep.get("report_date", ""),
+            (rep.get("customer") or "").strip()]
+    tail = [rep.get("inspected_by", ""), rep.get("reviewed_by", ""), rep.get("approved_by", ""),
+            rep.get("created_by", ""), rep.get("created_at", "")]
+    items = [it for it in (rep.get("items") or []) if not _item_blank(it)]
+    if not items:
+        return [head + [""] * 17 + tail + ["No items entered"]]
+    out = []
+    for it in items:
+        sp, ob, ck = it.get("spec") or {}, it.get("obs") or {}, it.get("checks") or {}
+        out.append(head + [
+            str(it.get("so") or "").strip(), str(it.get("slip") or "").strip(),
+            str(it.get("date") or "").strip(), str(it.get("make") or "").strip(),
+            sp.get("th", ""), sp.get("wd", ""), sp.get("len", ""),
+            ob.get("th", ""), ob.get("wd", ""), ob.get("len", ""),
+            str(it.get("qty") or "").strip(), str(it.get("wt") or "").strip(),
+            ck.get("line", ""), ck.get("water", ""), ck.get("colour", ""), ck.get("sticker", ""),
+            ck.get("waviness", "")] + tail + [""])
+    return out
+
+
+def _pdi_row(rep: dict) -> list:          # kept for any old caller: first item row
+    return _pdi_rows(rep)[0]
 
 
 async def _write_pdi_excel(token, rep: dict, dedupe: bool = False):
@@ -51,11 +80,11 @@ async def _write_pdi_excel(token, rep: dict, dedupe: bool = False):
         names = {str(x).strip() for x in await graph.column_values(token, item_id, PDI_TABLE, 0)}
         if (rep.get("report_no") or "").strip() in names:
             return "exists"
-    row = _pdi_row(rep)
     cols = await graph.table_columns(token, item_id, PDI_TABLE)
+    rows = _pdi_rows(rep)
     if cols:
-        row = (row + [""] * len(cols))[:len(cols)]
-    await graph.add_table_row(token, item_id, PDI_TABLE, row)
+        rows = [(r + [""] * len(cols))[:len(cols)] for r in rows]
+    await graph.add_table_rows(token, item_id, PDI_TABLE, rows)
 
 
 @router.get("/admin/create-log")
@@ -143,7 +172,7 @@ async def pdi_sync_log(token: str = Query(default=""), limit: int = Query(defaul
                 skipped += 1
                 continue
             existing.add(rno)              # guard against any duplicate within this run too
-            to_add.append((_pdi_row(_rep_from_row(d)) + [""] * width)[:width])
+            to_add.extend((r + [""] * width)[:width] for r in _pdi_rows(_rep_from_row(d)))
             added_nos.append(rno)
             if limit and len(to_add) >= limit:
                 break
@@ -182,32 +211,64 @@ async def pdi_rebuild_log(token: str = Query(default=""), emp: Optional[dict] = 
         rows = await db.fetch(
             "SELECT * FROM pdi_reports ORDER BY "
             "COALESCE(report_date, created_at::date) ASC NULLS FIRST, created_at ASC, id ASC")
+        gtok = await graph.get_token()
+        # Reports that are in the current log but no longer in the database (deleted in the app)
+        # are carried over as one row with a note, so the log never silently loses a line.
+        carried = []
+        old_id = await graph.get_item_id(gtok, PDI_XLSX)
+        backup = ""
+        if old_id:
+            raw = await graph.download_item(gtok, old_id)
+            if raw:
+                backup = f"{ONEDRIVE_BASE}/Pre-Delivery/Backup/PDI_Log_{datetime.now(IST).strftime('%Y%m%d_%H%M%S')}.xlsx"
+                await graph.upload_file(gtok, backup, raw,
+                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            ocols, orows = await graph.read_table(gtok, old_id, PDI_TABLE)
+            db_nos = {(dict(r).get("report_no") or "").strip() for r in rows}
+            ix = {str(c).strip().lower(): i for i, c in enumerate(ocols)}
+            seen = set()
+            for o in orows:
+                g = lambda k: (o[ix[k]] if k in ix and ix[k] < len(o) else "")
+                rno = str(g("report no") or "").strip()
+                if rno and rno not in db_nos and rno not in seen:
+                    seen.add(rno)
+                    dv = g("date")
+                    try:
+                        dv = (datetime(1899, 12, 30) + timedelta(days=float(dv))).date()
+                    except Exception:
+                        pass
+                    carried.append([rno, dv, str(g("customer") or "").strip()] + [""] * 17 +
+                                   [g("inspected by"), g("reviewed by"), g("approved by"), g("created by"),
+                                    g("created at"), "Deleted in app - item details no longer available"])
         wb = Workbook(); ws = wb.active; ws.title = "Sheet1"
         ws.append(PDI_HEADERS)
+        allrows = []
         for r in rows:
             d = dict(r)
             rd = d.get("report_date")
             ca = d.get("created_at")
             date_val = rd or (ca.date() if ca else None)   # real date; fall back to the created date
-            items = odsync.as_obj(d.get("items"), []) or []
-            ws.append([
-                d.get("report_no") or "", date_val, d.get("customer") or "",
-                f"{len(items)} item(s)", d.get("inspected_by") or "", d.get("reviewed_by") or "",
-                d.get("approved_by") or "", d.get("created_by") or "",
-                ca.astimezone(IST).strftime("%d-%b-%Y %H:%M") if ca else "",
-            ])
+            for x in _pdi_rows(_rep_from_row(d), date_val):
+                allrows.append(x)
+        allrows.extend(carried)
+        allrows.sort(key=lambda x: (str(x[1]), str(x[0])))
+        for x in allrows:
+            ws.append(x)
+        nrows = len(allrows)
         for cell in ws["B"][1:]:                            # Date column -> real date format
             cell.number_format = "dd-mmm-yyyy"
         ws.column_dimensions["B"].width = 13
-        ws.column_dimensions["I"].width = 17
+        for i, h in enumerate(PDI_HEADERS, 1):
+            ws.column_dimensions[get_column_letter(i)].width = max(10, min(26, len(h) + 4))
+        ws.column_dimensions["A"].width = 27
+        ws.column_dimensions["Z"].width = 40
         buf = io.BytesIO(); wb.save(buf)
-        gtok = await graph.get_token()
         await graph.upload_file(gtok, PDI_XLSX, buf.getvalue(),
                                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         item_id = await graph.get_item_id(gtok, PDI_XLSX)
-        addr = f"Sheet1!A1:{get_column_letter(len(PDI_HEADERS))}{len(rows) + 1}"
+        addr = f"Sheet1!A1:{get_column_letter(len(PDI_HEADERS))}{nrows + 1}"
         tname, detail = await graph.create_table(gtok, item_id, addr, PDI_TABLE)
-        return {"ok": True, "rows": len(rows), "path": PDI_XLSX, "table": tname or PDI_TABLE,
+        return {"ok": True, "reports": len(rows), "rows": nrows, "carried_deleted": [c[0] for c in carried], "backup": backup, "path": PDI_XLSX, "table": tname or PDI_TABLE,
                 "order": "oldest at top, current (newest) at bottom", "detail": detail}
     except Exception as e:
         import traceback
