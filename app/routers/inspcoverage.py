@@ -49,11 +49,16 @@ def _in_range(d: str, d1: str, d2: str) -> bool:
 
 # ----- QMS inspection key sets (Neon + legacy) --------------------------------
 
-async def _inward_keys(d1, d2, legacy=True):
+async def _inward_keys(d1=None, d2=None, legacy=True):
+    # d1/d2 None => match against EVERY recorded inspection (window-independent coverage).
     keys, raw = set(), []  # raw = sample of what QMS actually stored
-    for r in await db.fetch(
+    if d1 and d2:
+        rows = await db.fetch(
             "SELECT batch_number FROM coil_inward WHERE log_date BETWEEN $1 AND $2",
-            date.fromisoformat(d1), date.fromisoformat(d2)):
+            date.fromisoformat(d1), date.fromisoformat(d2))
+    else:
+        rows = await db.fetch("SELECT batch_number FROM coil_inward")
+    for r in rows:
         raw.append(r["batch_number"])
         keys |= idata.qms_tokens(r["batch_number"])
     neon = len(keys)
@@ -61,7 +66,7 @@ async def _inward_keys(d1, d2, legacy=True):
         try:
             from .coil import _read_inward_legacy
             for rec in await _read_inward_legacy(use_cache=True):
-                if _in_range(str(rec.get("log_date") or ""), d1, d2):
+                if not (d1 and d2) or _in_range(str(rec.get("log_date") or ""), d1, d2):
                     raw.append(rec.get("batch_number"))
                     keys |= idata.qms_tokens(rec.get("batch_number"))
         except Exception as e:
@@ -69,11 +74,16 @@ async def _inward_keys(d1, d2, legacy=True):
     return keys, {"neon": neon, "total": len(keys), "raw": [x for x in raw if x][:12]}
 
 
-async def _ctl_keys(d1, d2, legacy=True):
+async def _ctl_keys(d1=None, d2=None, legacy=True):
+    # d1/d2 None => match against EVERY recorded inspection (window-independent coverage).
     keys, raw = set(), []
-    for r in await db.fetch(
+    if d1 and d2:
+        rows = await db.fetch(
             "SELECT batch_number, coil_number FROM quality_inspection WHERE log_date BETWEEN $1 AND $2",
-            date.fromisoformat(d1), date.fromisoformat(d2)):
+            date.fromisoformat(d1), date.fromisoformat(d2))
+    else:
+        rows = await db.fetch("SELECT batch_number, coil_number FROM quality_inspection")
+    for r in rows:
         raw.append(r["coil_number"] or r["batch_number"])
         for v in (r["batch_number"], r["coil_number"]):
             keys |= idata.qms_tokens(v)
@@ -82,7 +92,7 @@ async def _ctl_keys(d1, d2, legacy=True):
         try:
             from .quality import _read_quality_legacy
             for rec in await _read_quality_legacy():
-                if _in_range(str(rec.get("log_date") or rec.get("date") or ""), d1, d2):
+                if not (d1 and d2) or _in_range(str(rec.get("log_date") or rec.get("date") or ""), d1, d2):
                     raw.append(rec.get("coil_number") or rec.get("batch_number"))
                     for v in (rec.get("batch_number"), rec.get("coil_number")):
                         keys |= idata.qms_tokens(v)
@@ -91,11 +101,16 @@ async def _ctl_keys(d1, d2, legacy=True):
     return keys, {"neon": neon, "total": len(keys), "raw": [x for x in raw if x][:12]}
 
 
-async def _shearing_keys(d1, d2, legacy=True):
+async def _shearing_keys(d1=None, d2=None, legacy=True):
+    # d1/d2 None => match against EVERY recorded inspection (window-independent coverage).
     keys, raw = set(), []
-    for r in await db.fetch(
+    if d1 and d2:
+        rows = await db.fetch(
             "SELECT batch_number FROM shearing_inspection WHERE log_date BETWEEN $1 AND $2",
-            date.fromisoformat(d1), date.fromisoformat(d2)):
+            date.fromisoformat(d1), date.fromisoformat(d2))
+    else:
+        rows = await db.fetch("SELECT batch_number FROM shearing_inspection")
+    for r in rows:
         raw.append(r["batch_number"])
         keys |= idata.qms_tokens(r["batch_number"])
     neon = len(keys)
@@ -103,7 +118,7 @@ async def _shearing_keys(d1, d2, legacy=True):
         try:
             from .shearing import _read_shearing_legacy
             for rec in await _read_shearing_legacy():
-                if _in_range(str(rec.get("log_date") or rec.get("date") or ""), d1, d2):
+                if not (d1 and d2) or _in_range(str(rec.get("log_date") or rec.get("date") or ""), d1, d2):
                     raw.append(rec.get("batch_number"))
                     keys |= idata.qms_tokens(rec.get("batch_number"))
         except Exception as e:
@@ -178,8 +193,8 @@ async def _weekly_incomplete_inspection(days: int) -> dict:
         dd = idata.parse_dims(r.get("OutDescr") or r.get("InDescr") or "")
         r["thk"], r["wid"], r["len"] = dd["thk"], dd["wid"], dd["len"]
     (inward_keys, _mi), (ctl_keys, _mc), (shear_keys, _ms), pdi_sos = await asyncio.gather(
-        _inward_keys(s1, s2, True), _ctl_keys(s1, s2, True),
-        _shearing_keys(s1, s2, True), _pdi_sos(s1, s2))
+        _inward_keys(None, None, True), _ctl_keys(None, None, True),
+        _shearing_keys(None, None, True), _pdi_sos(s1, s2))
     s_inward = _reconcile_coils(inward, "CoilNo", "GRPODate", inward_keys,
                                 extra=("thk", "wid", "ItemGroup", "Supplier"))
     s_ctl = _reconcile_coils([r for r in prod if r.get("Process") == "CTL"],
@@ -295,9 +310,12 @@ async def coverage(request: Request,
         r["thk"], r["wid"], r["len"] = d["thk"], d["wid"], d["len"]
 
     lg = bool(legacy)
+    # Match SAP ops against ALL recorded inspections (None dates), not only inspections whose
+    # own log_date falls inside the chosen window — otherwise an op is wrongly "not inspected"
+    # whenever its inspection was logged on a different day, and the count changes with the range.
     (inward_keys, m_in), (ctl_keys, m_ctl), (shear_keys, m_sh), pdi_sos = await asyncio.gather(
-        _inward_keys(d1, d2, lg), _ctl_keys(d1, d2, lg),
-        _shearing_keys(d1, d2, lg), _pdi_sos(d1, d2))
+        _inward_keys(None, None, lg), _ctl_keys(None, None, lg),
+        _shearing_keys(None, None, lg), _pdi_sos(d1, d2))
 
     s_inward = _reconcile_coils(inward, "CoilNo", "GRPODate", inward_keys,
                                 extra=("thk", "wid", "ItemGroup", "Supplier"))
