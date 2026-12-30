@@ -567,19 +567,18 @@ async def worksheet_used_values(token: str, item_id: str, sheet: str):
     return top, (j.get("values") or [])
 
 
-async def worksheet_used_text_drive(token: str, drive_id: str, item_id: str, sheet: str):
-    """(top_row, text_2d) of a worksheet's used range on an explicit drive, using the
-    FORMATTED text (so a date-typed header like 26-Jan reads as 'Jan-26', not a serial)."""
+async def range_text_drive(token: str, drive_id: str, item_id: str, sheet: str, address: str):
+    """FORMATTED text grid for an EXPLICIT range address (e.g. 'A1:S40') on an explicit
+    drive. Reading an explicit address guarantees row 0 = the address's first row and
+    column 0 = its first column — unlike usedRange, whose array origin can be offset.
+    Returns the 2-D text array (rows of strings)."""
     url = (f"{_GRAPH}/drives/{drive_id}/items/{item_id}/workbook"
-           f"/worksheets('{sheet}')/usedRange?$select=address,text")
+           f"/worksheets('{sheet}')/range(address='{address}')?$select=text")
     async with httpx.AsyncClient(timeout=60) as c:
         r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
     if r.status_code != 200:
-        return None, []
-    j = r.json()
-    cell = j.get("address", "").split("!")[-1].split(":")[0]
-    m = "".join(ch for ch in cell if ch.isdigit())
-    return (int(m) if m else 1), (j.get("text") or [])
+        return []
+    return (r.json().get("text") or [])
 
 
 async def set_formulas_drive(token: str, drive_id: str, item_id: str, sheet: str,

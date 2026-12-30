@@ -538,9 +538,10 @@ async def rejection_objective(token: str = Query(default=""),
     wrote = None
     if write:
         gtok = await graph.get_token()
-        top, grid = await graph.worksheet_used_text_drive(
-            gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET)
-        obj_row, month_col, fy_col = _locate_rejobj(top, grid)
+        # explicit-address read (row 0 = row 1, col 0 = col A) — reliable index mapping
+        grid = await graph.range_text_drive(
+            gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, "A1:S40")
+        obj_row, month_col, fy_col = _locate_rejobj(1, grid)
         if not obj_row or len(month_col) < 12:
             raise HTTPException(status_code=500,
                                 detail=f"layout check failed (row={obj_row}, months={len(month_col)})")
@@ -559,11 +560,13 @@ async def rejection_objective(token: str = Query(default=""),
             await graph.set_formulas_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
                                            fcell, [[f'=IF(COUNT({addr})=0,"",SUM({addr}))']])
             wrote["fy"] = fcell
-            if fix_source:                   # restore the SOURCE RECORD label (col after FY)
-                scell = f"{graph.col_letter(fy_col + 1)}{obj_row}"
-                await graph.update_range_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
-                                               scell, [[REJOBJ_SOURCE]])
-                wrote["source"] = scell
+            if fix_source:                   # restore SOURCE / RESP / FREQUENCY labels
+                sc, rc, fc = (graph.col_letter(fy_col + 1), graph.col_letter(fy_col + 2),
+                              graph.col_letter(fy_col + 3))
+                await graph.update_range_drive(
+                    gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
+                    f"{sc}{obj_row}:{fc}{obj_row}", [[REJOBJ_SOURCE, "QA", "Monthly"]])
+                wrote["meta"] = f"{sc}{obj_row}:{fc}{obj_row}"
 
     return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y,
                   "basis": "SAP total production (completed output pcs, scrap excl)",
