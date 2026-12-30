@@ -1516,3 +1516,46 @@ async def inward_photos(token: str = Query(""), part: int = Query(1), step: str 
             errs.append({"ref": e["ref"], "error": f"{type(ex).__name__}: {str(ex)[:200]}"})
     return JSONResponse({"ok": not errs, "part": part, "total": len(man), "saved": len(done),
                          "errors": errs, "remaining": max(0, len(man) - skip - limit)})
+
+
+@router.get("/inward-relabel")
+async def inward_relabel(token: str = Query(""), step: str = Query("preview")):
+    """Correct a backfilled inward report's coil number (the photos prove the real number), attach
+    its photos and rebuild the PDF under the new name. Driven by Quality/inward_photos_fix.zip."""
+    _auth(token)
+    import zipfile
+    from . import coil as K
+    from .. import odsync
+    from ..pdfgen import build_coil_pdf
+    tok = await graph.get_token()
+    z = zipfile.ZipFile(io.BytesIO(await graph.download_item(tok, await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Quality/inward_photos_fix.zip"))))
+    man = json.loads(z.read("manifest.json"))
+    iid = await graph.get_item_id(tok, K.INWARD_XLSX)
+    cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    rc, bc = hmap["ref"], hmap.get("batch no")
+    out = []
+    for e in man:
+        at = [i for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, rc) or "").strip() == e["ref"]]
+        clash = [i + 2 for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, bc) or "").strip().upper() == e["new_batch"].upper()]
+        o = {"ref": e["ref"], "new_ref": e["new_ref"], "rows": [i + 2 for i in at], "new_batch_already_in_log": clash}
+        if step == "apply" and len(at) == 1 and not clash:
+            i = at[0]
+            r = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+            r[rc] = e["new_ref"]; r[bc] = e["new_batch"]
+            await graph.update_table_row(tok, iid, K.INWARD_TABLE, i, r)
+            pr = K._inward_record(r, hmap); pr.setdefault("id", "")
+            imgs = {}
+            for k in ("coil", "sticker"):
+                if e.get(k):
+                    imgs[k] = z.read(e[k])
+                    await graph.upload_file(tok, f"{ONEDRIVE_BASE}/Inward/Photos/{e['new_ref']}/{k}_photo.jpg", imgs[k], "image/jpeg")
+            folder = f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(pr.get('log_date'))}"
+            await graph.upload_file(tok, f"{folder}/{e['new_ref']}.pdf",
+                                    build_coil_pdf(pr, imgs.get("coil"), imgs.get("sticker")), "application/pdf")
+            old = await graph.get_item_id(tok, f"{folder}/{e['ref']}.pdf")
+            o["old_pdf_removed"] = bool(old and await graph.delete_item(tok, old))
+            o["done"] = True
+            K._bust_legacy_cache()
+        out.append(o)
+    return JSONResponse({"ok": True, "step": step, "items": out})
