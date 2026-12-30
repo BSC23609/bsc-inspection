@@ -567,6 +567,32 @@ async def worksheet_used_values(token: str, item_id: str, sheet: str):
     return top, (j.get("values") or [])
 
 
+async def worksheet_used_values_drive(token: str, drive_id: str, item_id: str, sheet: str):
+    """worksheet_used_values but for a workbook on an explicit drive. (top_row, values_2d)."""
+    url = (f"{_GRAPH}/drives/{drive_id}/items/{item_id}/workbook"
+           f"/worksheets('{sheet}')/usedRange(valuesOnly=true)?$select=address,values")
+    async with httpx.AsyncClient(timeout=60) as c:
+        r = await c.get(url, headers={"Authorization": f"Bearer {token}"})
+    if r.status_code != 200:
+        return None, []
+    j = r.json()
+    cell = j.get("address", "").split("!")[-1].split(":")[0]
+    m = "".join(ch for ch in cell if ch.isdigit())
+    return (int(m) if m else 1), (j.get("values") or [])
+
+
+async def set_formulas_drive(token: str, drive_id: str, item_id: str, sheet: str,
+                             address: str, formulas_2d: list):
+    """Set cell FORMULAS (not values) in a workbook on an explicit drive."""
+    url = (f"{_GRAPH}/drives/{drive_id}/items/{item_id}/workbook"
+           f"/worksheets('{sheet}')/range(address='{address}')")
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=120) as c:
+        r = await c.patch(url, headers=headers, json={"formulas": formulas_2d})
+    if r.status_code >= 300:
+        raise RuntimeError(f"formula patch {address} failed ({r.status_code}): {r.text[:200]}")
+
+
 async def update_range(token: str, item_id: str, sheet: str, address: str, values_2d: list):
     """PATCH a rectangular worksheet range (address like 'B2:B1200') with a 2-D values array.
     Values only — it does not alter column widths, formats or the table definition."""

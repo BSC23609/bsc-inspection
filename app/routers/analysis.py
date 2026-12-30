@@ -423,10 +423,43 @@ async def analysis_version():
 REJOBJ_DRIVE = "b!Arkg84_l_kKKNfx9k5IVutR9-WKl53JMsihvSye-q8SJOxS8srRcRJ8W-QRDZx7f"
 REJOBJ_ITEM = "01HL5OBXLXS7G6W6LORFHY7NDTB6N7GZA7"   # 02 QUALITY OBJECTIVES.xlsx
 REJOBJ_SHEET = "MONTHLY DATA"
-REJOBJ_ROW = 13                                        # objective 8 row
-REJOBJ_COL = {1: "E", 2: "F", 3: "G", 4: "H", 5: "I", 6: "J",
-              7: "K", 8: "L", 9: "M", 10: "N", 11: "O", 12: "P"}
 DPR_LINES_CSV = "https://raw.githubusercontent.com/BSC23609/bsc-stock-data/main/dpr_lines.csv"
+_MON3 = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+         "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+
+
+def _hdr_month(label) -> int:
+    """Month number from a header like '26-Jan', 'Jan-26', 'Apr-26', '26-Dec' — else 0."""
+    s = str(label or "").strip().lower()
+    for part in s.replace(" ", "-").split("-"):
+        if part[:3] in _MON3:
+            return _MON3[part[:3]]
+    return 0
+
+
+def _locate_rejobj(top_row: int, grid: list):
+    """Find, in the MONTHLY DATA grid: the objective-8 row (1-based Excel row), a
+    {month:int -> 1-based column} map, and the FY-total column (or None). Column
+    detection is read live so a layout shift can't misplace the write."""
+    month_col, obj_row, fy_col = {}, None, None
+    for ri, row in enumerate(grid):
+        # header row = the one with the most month labels
+        hits = {}
+        for ci, cell in enumerate(row):
+            mm = _hdr_month(cell)
+            if mm:
+                hits[mm] = ci + 1          # 1-based column
+        if len(hits) >= len(month_col):
+            if len(hits) > len(month_col):
+                month_col = hits
+                for ci, cell in enumerate(row):
+                    if "fy" in str(cell or "").strip().lower():
+                        fy_col = ci + 1
+        # objective-8 row: column B text
+        b = str(row[1] if len(row) > 1 else "").lower()
+        if "rejection at final" in b:
+            obj_row = top_row + ri
+    return obj_row, month_col, fy_col
 
 
 def _sap_line(machname: str) -> str:
@@ -500,11 +533,28 @@ async def rejection_objective(token: str = Query(default=""),
     wrote = None
     if write:
         gtok = await graph.get_token()
-        # one contiguous write E..P for the 12 month cells (blank where no production)
-        vals = [[(m["pct"] / 100.0) if m["pct"] is not None else "" for m in months]]
-        addr = f"{REJOBJ_COL[1]}{REJOBJ_ROW}:{REJOBJ_COL[12]}{REJOBJ_ROW}"
-        await graph.update_range_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, addr, vals)
-        wrote = addr
+        top, grid = await graph.worksheet_used_values_drive(
+            gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET)
+        obj_row, month_col, fy_col = _locate_rejobj(top, grid)
+        if not obj_row or len(month_col) < 6:
+            raise HTTPException(status_code=500,
+                                detail="could not locate objective-8 row / month columns")
+        pct_by_m = {m["month"]: m["pct"] for m in months}
+        cmin, cmax = min(month_col.values()), max(month_col.values())
+        col2m = {c: mm for mm, c in month_col.items()}
+        rowvals = []
+        for c in range(cmin, cmax + 1):
+            p = pct_by_m.get(col2m.get(c))
+            rowvals.append((p / 100.0) if p is not None else "")
+        addr = f"{graph.col_letter(cmin)}{obj_row}:{graph.col_letter(cmax)}{obj_row}"
+        await graph.update_range_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, addr, [rowvals])
+        wrote = {"row": obj_row, "range": addr}
+        if fy_col:                           # keep the FY-total cell a live SUM, never a value
+            fcell = f"{graph.col_letter(fy_col)}{obj_row}"
+            span = addr
+            await graph.set_formulas_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
+                                           fcell, [[f'=IF(COUNT({span})=0,"",SUM({span}))']])
+            wrote["fy"] = fcell
 
     return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y,
                   "basis": "SAP total production (completed output pcs, scrap excl)",
