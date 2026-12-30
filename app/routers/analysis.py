@@ -548,9 +548,10 @@ async def rejection_objective(token: str = Query(default=""),
     wrote = None
     if write == 1:
         gtok = await graph.get_token()
-        # explicit-address read (row 0 = row 1, col 0 = col A) — reliable index mapping
+        # explicit-address read within the used range (reading past it shifts the grid's
+        # column origin on Graph, so keep the address inside the populated rows).
         grid = await graph.range_text_drive(
-            gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, "A1:S40")
+            gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, "A1:S14")
         obj_row, month_col, fy_col = _locate_rejobj(1, grid)
         if not obj_row or len(month_col) < 12:
             raise HTTPException(status_code=500,
