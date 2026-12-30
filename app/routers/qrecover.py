@@ -1393,6 +1393,11 @@ async def inward_dropdups(token: str = Query(""), step: str = Query("preview")):
                 info["tables_on_sheet"].append({"name": t.get("name"), "address": a})
             sheets = (await cl.get(f"{base}/worksheets?$select=name,visibility", headers=h)).json().get("value", [])
             info["sheets"] = sheets
+            info["table_props"] = (await cl.get(f"{base}/tables/{K.INWARD_TABLE}", headers=h)).json()
+            info["table_autofilter"] = (await cl.get(f"{base}/tables/{K.INWARD_TABLE}/autoFilter", headers=h)).text[:600]
+            info["sheet_autofilter"] = (await cl.get(f"{base}/worksheets/{wsn}/autoFilter", headers=h)).text[:600]
+            info["protection"] = (await cl.get(f"{base}/worksheets/{wsn}/protection", headers=h)).json()
+            info["sheet_dims"] = (await cl.get(f"{base}/worksheets/{wsn}/range(address='A1460:U1473')/rowHidden", headers=h)).text[:300]
             info["all_tables"] = [{"name": t.get("name")} for t in (await cl.get(f"{base}/tables", headers=h)).json().get("value", [])]
         return JSONResponse(jsonable_encoder({"ok": True, "step": "sheetinfo", **info}))
     data = {r["Ref"]: r for r in json.loads(await graph.read_text(tok, INWARD_IMPORT_JSON) or "[]")}
