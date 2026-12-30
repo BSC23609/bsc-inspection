@@ -1182,8 +1182,8 @@ async def _downtime_working(frm_dt, to_dt, aid=0):
     await _refresh_holidays()
     rows = await db.fetch(
         "SELECT raised_at, closed_at FROM maint_breakdowns WHERE status='closed' "
-        "AND closed_at IS NOT NULL AND closed_at>=$1 AND closed_at<=$2 AND ($3=0 OR asset_id=$3)",
-        frm_dt, to_dt, aid)
+        "AND closed_at IS NOT NULL AND closed_at>=$1 AND closed_at<=$2 AND ($3=0 OR asset_id=$3) "
+        "AND " + _app_wo(), frm_dt, to_dt, aid)
     tot, n = 0.0, 0
     for r in rows:
         h = _working_hours(r["raised_at"], r["closed_at"])
@@ -2646,6 +2646,15 @@ def _live_wo(alias: str = "") -> str:
     dashboards, duplicate guard). Use this in EVERY query that looks for open work orders."""
     p = f"{alias}." if alias else ""
     return f"NOT ({p}reported_by IS NOT NULL AND {p}reported_by='' AND {p}reported_by_emp_id IS NULL)"
+
+
+def _app_wo(alias: str = "") -> str:
+    """SQL condition: leave out the imported Unscheduled PM records. That work was done and
+    closed in the previous app before the QMS started, so it must not appear in or count
+    towards any QMS screen (dashboard, analytics, Monitor). The rows are kept in the database
+    and in the Machine History Card workbook; only the app screens skip them."""
+    p = f"{alias}." if alias else ""
+    return f"({_live_wo(alias)} OR lower(btrim(coalesce({p}wo_type,''))) NOT LIKE 'unscheduled%')"
 
 
 def _is_imported_wo(row) -> bool:
@@ -4972,7 +4981,7 @@ async def dashboard_data(emp: dict = Depends(require_employee)):
         "SELECT COUNT(*) FROM maint_breakdowns WHERE status='open' AND " + _live_wo()))
     out["closed_30d"] = int(await _dash_val(
         "SELECT COUNT(*) FROM maint_breakdowns WHERE status='closed' "
-        "AND closed_at > now() - interval '30 days'"))
+        "AND closed_at > now() - interval '30 days' AND " + _app_wo()))
     out["pm_done_30d"] = int(await _dash_val(
         "SELECT COUNT(*) FROM maint_logs WHERE done_at > now() - interval '30 days'"))
     out["active_assets"] = int(await _dash_val(
@@ -4992,7 +5001,7 @@ async def dashboard_data(emp: dict = Depends(require_employee)):
     try:
         rows = await db.fetch(
             "SELECT COALESCE(NULLIF(btype,''),'Other') AS t, COUNT(*) c FROM maint_breakdowns "
-            "WHERE raised_at > now() - interval '180 days' GROUP BY 1")
+            "WHERE raised_at > now() - interval '180 days' AND " + _app_wo() + " GROUP BY 1")
         for r in rows:
             bt[r["t"] if r["t"] in bt else "Other"] = bt.get(r["t"], 0) + int(r["c"])
     except Exception as e:
@@ -5004,7 +5013,7 @@ async def dashboard_data(emp: dict = Depends(require_employee)):
         rows = await db.fetch(
             "SELECT COALESCE(a.code,'?') code, COALESCE(a.name,'(unknown)') name, COUNT(*) c "
             "FROM maint_breakdowns b LEFT JOIN maint_assets a ON a.id=b.asset_id "
-            "GROUP BY 1,2 ORDER BY c DESC LIMIT 6")
+            "WHERE " + _app_wo("b") + " GROUP BY 1,2 ORDER BY c DESC LIMIT 6")
         top = [{"label": (r["code"] + " " + r["name"]).strip()[:28], "count": int(r["c"])} for r in rows]
     except Exception as e:
         print("[maint-dash top]", e)
@@ -5017,7 +5026,7 @@ async def dashboard_data(emp: dict = Depends(require_employee)):
                 "SELECT to_char(date_trunc('month', now()) - make_interval(months => $1), 'Mon')", i)
             c_bd = await _dash_val(
                 "SELECT COUNT(*) FROM maint_breakdowns WHERE date_trunc('month',raised_at) "
-                "= date_trunc('month', now()) - make_interval(months => $1)", i)
+                "= date_trunc('month', now()) - make_interval(months => $1) AND " + _app_wo(), i)
             c_pm = await _dash_val(
                 "SELECT COUNT(*) FROM maint_logs WHERE date_trunc('month',done_at) "
                 "= date_trunc('month', now()) - make_interval(months => $1)", i)
@@ -5073,10 +5082,11 @@ async def analytics_data(days: int = 90, asset: int = 0, frm: str = "", to: str 
     machines = 1 if aid else int(await _dash_val("SELECT COUNT(*) FROM maint_assets WHERE COALESCE(active,true)"))
     failures = int(await _dash_val(
         "SELECT COUNT(*) FROM maint_breakdowns WHERE raised_at>=$1 AND raised_at<=$2 "
-        "AND ($3=0 OR asset_id=$3)", frm_dt, to_dt, aid))
+        "AND ($3=0 OR asset_id=$3) AND " + _app_wo(), frm_dt, to_dt, aid))
     closed = int(await _dash_val(
         "SELECT COUNT(*) FROM maint_breakdowns WHERE status='closed' AND closed_at IS NOT NULL "
-        "AND closed_at>=$1 AND closed_at<=$2 AND ($3=0 OR asset_id=$3)", frm_dt, to_dt, aid))
+        "AND closed_at>=$1 AND closed_at<=$2 AND ($3=0 OR asset_id=$3) AND " + _app_wo(),
+        frm_dt, to_dt, aid))
     downtime, _dt_n = await _downtime_working(frm_dt, to_dt, aid)
     open_now = int(await _dash_val(
         "SELECT COUNT(*) FROM maint_breakdowns WHERE status='open' AND ($1=0 OR asset_id=$1) "
@@ -5107,7 +5117,8 @@ async def analytics_data(days: int = 90, asset: int = 0, frm: str = "", to: str 
     try:
         for r in await db.fetch(
             "SELECT COALESCE(NULLIF(btype,''),'Other') t, COUNT(*) c FROM maint_breakdowns "
-            "WHERE raised_at>=$1 AND raised_at<=$2 AND ($3=0 OR asset_id=$3) GROUP BY 1",
+            "WHERE raised_at>=$1 AND raised_at<=$2 AND ($3=0 OR asset_id=$3) "
+            "AND " + _app_wo() + " GROUP BY 1",
             frm_dt, to_dt, aid):
             bt[r["t"] if r["t"] in bt else "Other"] = bt.get(r["t"], 0) + int(r["c"])
     except Exception as e:
@@ -5119,7 +5130,8 @@ async def analytics_data(days: int = 90, asset: int = 0, frm: str = "", to: str 
             lbl = await db.fetchval("SELECT to_char(date_trunc('month',now())-make_interval(months=>$1),'Mon')", i)
             f = await _dash_val(
                 "SELECT COUNT(*) FROM maint_breakdowns WHERE date_trunc('month',raised_at)"
-                "=date_trunc('month',now())-make_interval(months=>$1) AND ($2=0 OR asset_id=$2)", i, aid)
+                "=date_trunc('month',now())-make_interval(months=>$1) AND ($2=0 OR asset_id=$2) "
+                "AND " + _app_wo(), i, aid)
             # month window [mstart, mend) in IST, then working-window downtime
             _b = datetime.now(IST).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
             _my, _mm = _b.year, _b.month - i
@@ -5144,7 +5156,7 @@ async def analytics_data(days: int = 90, asset: int = 0, frm: str = "", to: str 
             "MAX(b.raised_at) last_fail "
             "FROM maint_breakdowns b JOIN maint_assets a ON a.id=b.asset_id "
             "WHERE b.raised_at>=$1 AND b.raised_at<=$2 AND ($3=0 OR b.asset_id=$3) "
-            "GROUP BY a.code,a.name ORDER BY failures DESC, downtime DESC LIMIT 50",
+            "AND " + _app_wo("b") + " GROUP BY a.code,a.name ORDER BY failures DESC, downtime DESC LIMIT 50",
             frm_dt, to_dt, aid)
         for r in q:
             f = int(r["failures"]); dn = float(r["downtime"] or 0); cc = int(r["closedc"])
@@ -8473,7 +8485,7 @@ async def monitor_data(days: int = Query(default=30), emp: dict = Depends(requir
             "SELECT b.id, b.reported_by, b.assignee_emp_id, b.assignees, b.status, b.raised_at, "
             "b.wo_type, a.code AS acode, a.name AS aname FROM maint_breakdowns b "
             "LEFT JOIN maint_assets a ON a.id=b.asset_id WHERE b.raised_at::date >= $1 "
-            "ORDER BY b.raised_at DESC", cutoff):
+            "AND " + _app_wo("b") + " ORDER BY b.raised_at DESC", cutoff):
         aids = []
         raw = b["assignees"]
         if raw:
