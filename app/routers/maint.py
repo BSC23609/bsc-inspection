@@ -2637,6 +2637,22 @@ async def leave_my_cancel(body: dict, emp: dict = Depends(require_employee)):
 
 
 # ---------- breakdowns (unplanned stoppages — raise, list, close) ----------
+def _live_wo(alias: str = "") -> str:
+    """SQL condition: a LIVE work order, i.e. NOT a record loaded by /admin/import-history.
+    Imported pre-QMS records are the only rows stored with reported_by='' and no reporter id
+    (a work order raised in the app always carries the person who raised it). They are history:
+    they stay on the Machine History Card / LOG with their original status, but an old
+    'Pending' entry must never count as an open job (board, reminders, overdue image, My jobs,
+    dashboards, duplicate guard). Use this in EVERY query that looks for open work orders."""
+    p = f"{alias}." if alias else ""
+    return f"NOT ({p}reported_by IS NOT NULL AND {p}reported_by='' AND {p}reported_by_emp_id IS NULL)"
+
+
+def _is_imported_wo(row) -> bool:
+    """Python twin of _live_wo() for a fetched row."""
+    return row.get("reported_by") == "" and row.get("reported_by_emp_id") is None
+
+
 async def _open_breakdowns():
     """Open breakdown rows with asset + (primary) assignee joined, newest first.
     The full assignee list is in b.assignees (JSONB)."""
@@ -2651,7 +2667,7 @@ async def _open_breakdowns():
             # a clean 'open' status AND no completion time. Once it has a closed_at it
             # is done and must leave the board, even if the status text is off-case.
             "WHERE lower(btrim(coalesce(b.status,'open')))='open' AND b.closed_at IS NULL "
-            "ORDER BY b.raised_at DESC")
+            "AND " + _live_wo("b") + " ORDER BY b.raised_at DESC")
         return [dict(r) for r in rows]
     except Exception:
         return []
@@ -2730,7 +2746,7 @@ async def _sync_leave_covers(today):
             # restores exactly on return.
             for b in await db.fetch(
                     "SELECT id, assignees, assignee_emp_id FROM maint_breakdowns "
-                    "WHERE lower(coalesce(status,''))<>'closed' "
+                    "WHERE lower(coalesce(status,''))<>'closed' AND " + _live_wo() + " "
                     "AND (assignee_emp_id=$1 OR assignees @> $2::jsonb)", x, json.dumps([x])):
                 arr = b["assignees"]
                 if isinstance(arr, str):
@@ -3427,7 +3443,7 @@ async def breakdowns_list(emp: dict = Depends(require_employee)):
         "a.code AS asset_code, a.name AS asset_name, e.name AS assignee_name "
         "FROM maint_breakdowns b LEFT JOIN maint_assets a ON a.id=b.asset_id "
         "LEFT JOIN employees e ON e.id=b.assignee_emp_id "
-        "WHERE lower(coalesce(b.status,'open')) <> 'closed' "
+        "WHERE (lower(coalesce(b.status,'open')) <> 'closed' AND " + _live_wo("b") + ") "
         "OR b.closed_at > now() - interval '7 days' "
         "ORDER BY (lower(coalesce(b.status,'open')) <> 'closed') DESC, b.raised_at DESC")
     data = [dict(r) for r in rows]
@@ -3875,7 +3891,7 @@ async def breakdown_raise(body: dict, emp: dict = Depends(require_employee)):
     for _ex in await db.fetch(
             "SELECT id, raised_at, wo_type FROM maint_breakdowns "
             "WHERE asset_id=$1 AND lower(btrim(coalesce(status,'open')))='open' "
-            "AND closed_at IS NULL", aid):
+            "AND closed_at IS NULL AND " + _live_wo(), aid):
         if _wo_type(_ex.get("wo_type")) == wo_type:
             _ra = _ex.get("raised_at")
             _when = _ra.astimezone(IST).strftime("%d-%b-%Y %I:%M %p") if isinstance(_ra, datetime) else "-"
@@ -4168,8 +4184,8 @@ async def breakdown_audit(token: str = Query(default=""), code: str = Query(defa
         where.append("lower(coalesce(b.status,'open'))='open'")
     sql = ("SELECT b.id, a.code AS asset_code, a.name AS asset_name, b.status, b.wo_type, "
            "b.hold_status, b.hold_reason, b.hold_at, b.hold_eta, "
-           "b.raised_at, b.closed_at, b.closed_by, b.reported_by, b.assignee_emp_id, b.assignees, "
-           "e.name AS assignee_name "
+           "b.raised_at, b.closed_at, b.closed_by, b.reported_by, b.reported_by_emp_id, "
+           "b.assignee_emp_id, b.assignees, e.name AS assignee_name "
            "FROM maint_breakdowns b LEFT JOIN maint_assets a ON a.id=b.asset_id "
            "LEFT JOIN employees e ON e.id=b.assignee_emp_id")
     if where:
@@ -4191,8 +4207,9 @@ async def breakdown_audit(token: str = Query(default=""), code: str = Query(defa
             "hold_eta": str(d.get("hold_eta") or "")[:16] or None,
             # The board shows an OPEN breakdown in Overdue only when it is NOT on hold; a held
             # one moves to the On Hold section instead.
-            "shows_on_board": st == "open",
-            "in_overdue": st == "open" and str(d.get("hold_status") or "").strip().lower() != "hold",
+            "imported_history": _is_imported_wo(d),
+            "shows_on_board": st == "open" and not _is_imported_wo(d),
+            "in_overdue": st == "open" and not _is_imported_wo(d) and str(d.get("hold_status") or "").strip().lower() != "hold",
             "raised_at": str(d.get("raised_at") or "")[:16],
             "closed_at": str(d.get("closed_at") or "") or None,
             "closed_by": d.get("closed_by"),
@@ -4952,7 +4969,7 @@ async def dashboard_data(emp: dict = Depends(require_employee)):
     out = {}
     # ---- headline KPIs ----
     out["open_breakdowns"] = int(await _dash_val(
-        "SELECT COUNT(*) FROM maint_breakdowns WHERE status='open'"))
+        "SELECT COUNT(*) FROM maint_breakdowns WHERE status='open' AND " + _live_wo()))
     out["closed_30d"] = int(await _dash_val(
         "SELECT COUNT(*) FROM maint_breakdowns WHERE status='closed' "
         "AND closed_at > now() - interval '30 days'"))
@@ -4969,7 +4986,7 @@ async def dashboard_data(emp: dict = Depends(require_employee)):
     # oldest open breakdown age (days)
     out["oldest_open_days"] = int(await _dash_val(
         "SELECT COALESCE(MAX(EXTRACT(DAY FROM (now()-raised_at))),0) "
-        "FROM maint_breakdowns WHERE status='open'"))
+        "FROM maint_breakdowns WHERE status='open' AND " + _live_wo()))
     # ---- breakdowns by type (last 180 days) ----
     bt = {"Electrical": 0, "Mechanical": 0, "Hydraulic": 0, "Other": 0}
     try:
@@ -5015,7 +5032,7 @@ async def dashboard_data(emp: dict = Depends(require_employee)):
             "SELECT b.id, COALESCE(a.code,'') code, COALESCE(a.name,'') name, "
             "COALESCE(NULLIF(b.btype,''),'Other') btype, b.problem, b.raised_at, b.reported_by "
             "FROM maint_breakdowns b LEFT JOIN maint_assets a ON a.id=b.asset_id "
-            "WHERE b.status='open' ORDER BY b.raised_at ASC LIMIT 15")
+            "WHERE b.status='open' AND " + _live_wo("b") + " ORDER BY b.raised_at ASC LIMIT 15")
         openlist = [dict(r) for r in rows]
     except Exception as e:
         print("[maint-dash open]", e)
@@ -5062,7 +5079,8 @@ async def analytics_data(days: int = 90, asset: int = 0, frm: str = "", to: str 
         "AND closed_at>=$1 AND closed_at<=$2 AND ($3=0 OR asset_id=$3)", frm_dt, to_dt, aid))
     downtime, _dt_n = await _downtime_working(frm_dt, to_dt, aid)
     open_now = int(await _dash_val(
-        "SELECT COUNT(*) FROM maint_breakdowns WHERE status='open' AND ($1=0 OR asset_id=$1)", aid))
+        "SELECT COUNT(*) FROM maint_breakdowns WHERE status='open' AND ($1=0 OR asset_id=$1) "
+        "AND " + _live_wo(), aid))
     pm_done = int(await _dash_val(
         "SELECT COUNT(*) FROM maint_logs WHERE done_at>=$1 AND done_at<=$2 AND ($3=0 OR asset_id=$3)",
         frm_dt, to_dt, aid))
@@ -7850,6 +7868,9 @@ async def import_history(token: str = Query(default=""),
     Admin or ?token=AGENT_TOKEN. apply=0 (default) is a DRY RUN (writes nothing).
     Dedup: a breakdown is skipped if one already exists with the same machine + raised date +
     problem; a PM log if same machine + done date + remarks. Idempotent — safe to re-run.
+    Dates are compared in IST (the DB runs in UTC, so a job started before 05:30 IST looked
+    like the previous day and was inserted twice). A record not marked Completed is stored as
+    'pending' history, never 'open' — see _live_wo().
     JSON rows: {code, problem, category, by, action, status, date:YYYY-MM-DD,
                 start:HH:MM|null, end:HH:MM|null, hrs:float|null, hrs_manual:float|null}."""
     await ensure_tables()
@@ -7947,7 +7968,8 @@ async def import_history(token: str = Query(default=""),
 
         if cat.strip().startswith("scheduled preventive"):
             ex = await db.fetchrow(
-                "SELECT id FROM maint_logs WHERE asset_id=$1 AND done_at::date=$2 "
+                "SELECT id FROM maint_logs WHERE asset_id=$1 "
+                "AND (done_at AT TIME ZONE 'Asia/Kolkata')::date=$2 "
                 "AND COALESCE(remarks,'')=$3", aid, d, action)
             if ex:
                 dup += 1
@@ -7963,7 +7985,8 @@ async def import_history(token: str = Query(default=""),
         else:
             wo = "Breakdown" if "breakdown" in cat else "Unscheduled PM"
             ex = await db.fetchrow(
-                "SELECT id FROM maint_breakdowns WHERE asset_id=$1 AND raised_at::date=$2 "
+                "SELECT id FROM maint_breakdowns WHERE asset_id=$1 "
+                "AND (raised_at AT TIME ZONE 'Asia/Kolkata')::date=$2 "
                 "AND COALESCE(problem,'')=$3", aid, d, problem)
             if ex:
                 dup += 1
@@ -7975,7 +7998,7 @@ async def import_history(token: str = Query(default=""),
                     "closed_by, resolution, remarks) "
                     "VALUES ($1,'Mechanical',$2,$3,'',NULL,$4,$5::jsonb,$6,$7,$8,$9,$10,$10)",
                     aid, wo, problem, (ids[0] if ids else None), json.dumps(ids),
-                    ("closed" if completed else "open"), raised, closed,
+                    ("closed" if completed else "pending"), raised, closed,
                     (names[0] if (completed and names) else None), action)
             ins_bd += 1
             if len(samples) < 5:
