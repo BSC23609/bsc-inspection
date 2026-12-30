@@ -1377,3 +1377,55 @@ async def inward_dedupe(token: str = Query(""), step: str = Query("preview")):
                                               "skipped": [o for o in out if "skip" in o]}))
     return JSONResponse(jsonable_encoder({"ok": True, "step": step, "already_done": sum(1 for o in out if o.get("already")),
                                           "pairs": out}))
+
+
+@router.get("/inward-dropdups")
+async def inward_dropdups(token: str = Query(""), step: str = Query("preview")):
+    """Remove ONLY the 30-Dec backfilled duplicate rows listed in INWARD_DUPES. A row is taken as the
+    backfilled copy only if its Ref matches AND its Timestamp/weight/inspector equal what the backfill
+    wrote (Inward_Import.json). Its PDF is deleted only when no other log row still uses that Ref
+    (when the relabelled original took the same name, the PDF at that path is the original's)."""
+    _auth(token)
+    from . import coil as K
+    from .. import odsync
+    tok = await graph.get_token()
+    data = {r["Ref"]: r for r in json.loads(await graph.read_text(tok, INWARD_IMPORT_JSON) or "[]")}
+    iid = await graph.get_item_id(tok, K.INWARD_XLSX)
+    cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    rcol = hmap["ref"]
+    def c(x, name):
+        j = hmap.get(name.lower())
+        return str(xlsxlog.cell_at(x, j) or "").strip() if j is not None else ""
+    plan = []
+    for rid, d, old, new, dup_ref in INWARD_DUPES:
+        src = data.get(dup_ref)
+        same_ref = [i for i, x in enumerate(rows) if c(x, "ref") == dup_ref]
+        match = [i for i in same_ref if src and c(rows[i], "timestamp").startswith(src["Timestamp"][:10] + "T00:00:00")
+                 and _num_close(c(rows[i], "coil weight"), src.get("Coil Weight"))
+                 and c(rows[i], "inspected by").lower() == str(src.get("Inspected By", "")).strip().lower()]
+        plan.append({"new": new, "ref": dup_ref, "rows_with_ref": [i + 2 for i in same_ref],
+                     "backfill_row": [i + 2 for i in match], "delete_pdf": len(same_ref) == 1 and len(match) == 1})
+    ok = [p for p in plan if len(p["backfill_row"]) == 1]
+    if step != "apply":
+        return JSONResponse({"ok": True, "step": "preview", "deletable": len(ok),
+                             "not_deletable": [p for p in plan if len(p["backfill_row"]) != 1], "plan": plan})
+    removed, pdfs = 0, 0
+    for p in sorted(ok, key=lambda p: p["backfill_row"][0], reverse=True):
+        i = p["backfill_row"][0] - 2
+        pr = K._inward_record(rows[i], hmap)
+        await graph.delete_table_row(tok, iid, K.INWARD_TABLE, i)
+        removed += 1
+        if p["delete_pdf"]:
+            oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(pr.get('log_date'))}/{p['ref']}.pdf")
+            if oid and await graph.delete_item(tok, oid):
+                pdfs += 1
+    K._bust_legacy_cache()
+    return JSONResponse({"ok": True, "step": "apply", "rows_removed": removed, "pdfs_removed": pdfs})
+
+
+def _num_close(a, b, tol=0.001):
+    try:
+        return abs(float(a) - float(b)) <= tol
+    except Exception:
+        return str(a).strip() == str(b).strip()
