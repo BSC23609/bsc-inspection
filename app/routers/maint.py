@@ -8024,6 +8024,47 @@ async def import_history(token: str = Query(default=""),
                   "assets_created": created_assets, "samples": samples})
 
 
+# Completion date of each imported 'Pending' Unscheduled PM, where the previous maintenance log
+# has a later row showing the same work finished. Jobs without such a row carry no date.
+_HISTORY_DONE = {
+    ("M/C-001", "2026-08-05"): "13-Aug-2026", ("M/C-001", "2026-08-07"): "13-Aug-2026",
+    ("M/C-001", "2026-08-12"): "13-Aug-2026", ("DG-002", "2026-08-08"): "13-Aug-2026",
+    ("M/C-015", "2026-08-27"): "28-Aug-2026", ("M/C-001", "2026-10-03"): "04-Oct-2026",
+    ("M/C-015", "2026-10-13"): "14-Oct-2026",
+}
+
+
+@router.get("/admin/complete-history")
+async def complete_history(apply: int = Query(default=0), emp: dict = Depends(require_employee)):
+    """Mark the imported pre-QMS Unscheduled PM records still 'Pending' as Completed (
+    status was confirmed on 30-Dec-2026: this work was finished in the previous app).
+    Touches ONLY imported Unscheduled PM rows that are not closed. closed_at stays empty: the
+    exact finish time is not recorded, and filling it would invent downtime hours. Signed-in
+    admin only; dry run unless apply=1; safe to re-run."""
+    await ensure_tables()
+    if not emp.get("is_admin"):
+        raise HTTPException(403, "Admins only")
+    rows = await db.fetch(
+        "SELECT b.id, a.code, b.problem, b.status, b.resolution, b.raised_at "
+        "FROM maint_breakdowns b JOIN maint_assets a ON a.id=b.asset_id "
+        "WHERE NOT " + _app_wo("b") + " AND lower(btrim(coalesce(b.status,'')))<>'closed' "
+        "AND b.closed_at IS NULL ORDER BY b.raised_at, b.id")
+    out = []
+    for r in rows:
+        day = r["raised_at"].astimezone(IST).date().isoformat()
+        done = _HISTORY_DONE.get(((r["code"] or "").upper(), day))
+        note = (f"Completed on {done} as per previous maintenance log" if done else
+                "Completed in previous app, status confirmed on 30-Dec-2026")
+        old = (r["resolution"] or "").strip()
+        res = f"{old} | {note}" if old else note
+        if apply:
+            await db.execute(
+                "UPDATE maint_breakdowns SET status='closed', resolution=$2 WHERE id=$1", r["id"], res)
+        out.append({"id": r["id"], "machine": r["code"], "date": day,
+                    "problem": (r["problem"] or "")[:60], "old_status": r["status"], "action": res})
+    return _json({"ok": True, "apply": bool(apply), "count": len(out), "rows": out})
+
+
 @router.get("/admin/backfill-reports")
 async def backfill_reports(token: str = Query(default=""), limit: int = Query(default=6),
                            skip: int = Query(default=0), kind: str = Query(default="pm"),
