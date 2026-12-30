@@ -22,7 +22,7 @@ from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2026-12-30-v3-rejobj-write"
+ANALYSIS_BUILD = "2026-12-30-v4-collet-fix"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
@@ -556,6 +556,9 @@ async def rejection_objective(token: str = Query(default=""),
         if not obj_row or len(month_col) < 12:
             raise HTTPException(status_code=500,
                                 detail=f"layout check failed (row={obj_row}, months={len(month_col)})")
+        # month_col / fy_col are 1-based column numbers; graph.col_letter is 0-based.
+        def _L(col1: int) -> str:
+            return graph.col_letter(col1 - 1)
         pct_by_m = {m["month"]: m["pct"] for m in months}
         cmin, cmax = min(month_col.values()), max(month_col.values())
         col2m = {c: mm for mm, c in month_col.items()}
@@ -563,21 +566,20 @@ async def rejection_objective(token: str = Query(default=""),
         for c in range(cmin, cmax + 1):
             p = pct_by_m.get(col2m.get(c))
             rowvals.append((p / 100.0) if p is not None else "")
-        addr = f"{graph.col_letter(cmin)}{obj_row}:{graph.col_letter(cmax)}{obj_row}"
+        addr = f"{_L(cmin)}{obj_row}:{_L(cmax)}{obj_row}"
         await graph.update_range_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, addr, [rowvals])
         wrote = {"row": obj_row, "range": addr}
         if fy_col:                           # keep the FY-total cell a live SUM, never a value
-            fcell = f"{graph.col_letter(fy_col)}{obj_row}"
+            fcell = f"{_L(fy_col)}{obj_row}"
             await graph.set_formulas_drive(gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
                                            fcell, [[f'=IF(COUNT({addr})=0,"",SUM({addr}))']])
             wrote["fy"] = fcell
             if fix_source:                   # restore SOURCE / RESP / FREQUENCY labels
-                sc, rc, fc = (graph.col_letter(fy_col + 1), graph.col_letter(fy_col + 2),
-                              graph.col_letter(fy_col + 3))
+                mcell = f"{_L(fy_col + 1)}{obj_row}:{_L(fy_col + 3)}{obj_row}"
                 await graph.update_range_drive(
                     gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET,
-                    f"{sc}{obj_row}:{fc}{obj_row}", [[REJOBJ_SOURCE, "QA", "Monthly"]])
-                wrote["meta"] = f"{sc}{obj_row}:{fc}{obj_row}"
+                    mcell, [[REJOBJ_SOURCE, "QA", "Monthly"]])
+                wrote["meta"] = mcell
 
     return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y,
                   "basis": "SAP total production (completed output pcs, scrap excl)",
