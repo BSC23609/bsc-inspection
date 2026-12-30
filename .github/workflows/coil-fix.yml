@@ -7,7 +7,7 @@ on:
         description: 'preview | apply'
         default: 'preview'
       endpoint:
-        description: 'fixcoil | link-originals'
+        description: 'fixcoil | link-originals | shearfix'
         default: 'fixcoil'
 
 jobs:

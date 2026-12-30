@@ -20,6 +20,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import JSONResponse
+from fastapi.encoders import jsonable_encoder
 
 from .. import db, graph, xlsxlog
 from ..config import ONEDRIVE_BASE, AGENT_TOKEN
@@ -719,3 +720,51 @@ async def no_readings(token: str = Query(""), window: int = Query(5)):
                       "machine": xlsxlog.cell(r, hmap, "Machine No"), "found": where,
                       "neon": dbh[:3], "original": rch[:3]})
     return JSONResponse({"ok": True, **stats, "items": items})
+
+
+# ---------------------------------------------------------------------------
+# Shearing coil-number corrections (Dec 2026): app records saved under a mistyped coil.
+SHEAR_FIXES = [(7, "N14135", "NI4135"), (109, "16010630", "C6010630")]
+
+
+@router.get("/shearfix")
+async def shear_fix(token: str = Query(""), step: str = Query("preview")):
+    _auth(token)
+    from . import shearing as S
+    from .. import odsync
+    tok = await graph.get_token()
+    iid = await graph.get_item_id(tok, S.SHEAR_XLSX)
+    cols, rows = await graph.read_table(tok, iid, S.SHEAR_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    fcol, bcol = hmap["file"], hmap["batch"]
+    out = []
+    for rid, old, new in SHEAR_FIXES:
+        r = await db.fetchrow("SELECT id, batch_number, log_date, file_name, payload FROM shearing_inspection WHERE id=$1", rid)
+        rec = {"id": rid, "old": old, "new": new}
+        if not r or _norm(r["batch_number"]) != _norm(old):
+            rec["skip"] = f"record batch is {r and r['batch_number']!r}"; out.append(rec); continue
+        old_fn = r["file_name"] or ""
+        hits = [i for i, x in enumerate(rows) if str(xlsxlog.cell_at(x, fcol) or "") == old_fn]
+        rec.update({"log_date": str(r["log_date"]), "old_file": old_fn, "log_rows": [i + 2 for i in hits]})
+        if step == "apply":
+            p = r["payload"]; p = json.loads(p) if isinstance(p, str) else dict(p or {})
+            p["batch_number"] = new
+            await db.execute("UPDATE shearing_inspection SET batch_number=$1, payload=$2 WHERE id=$3",
+                             new, json.dumps(p), rid)
+            res = await S.od_sync(rid, excel=False, pdf=True)
+            nr = await db.fetchrow("SELECT file_name FROM shearing_inspection WHERE id=$1", rid)
+            new_fn = nr["file_name"]
+            for i in hits:
+                vals = await graph.get_table_row(tok, iid, S.SHEAR_TABLE, i)
+                vals = vals + [""] * (len(cols) - len(vals))
+                vals[fcol] = new_fn; vals[bcol] = new
+                await graph.update_table_row(tok, iid, S.SHEAR_TABLE, i, vals)
+            removed = False
+            if old_fn and old_fn != new_fn:
+                dfold = odsync.month_date(r["log_date"])
+                oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Shearing/PDF/{dfold}/{old_fn}.pdf")
+                if oid:
+                    removed = await graph.delete_item(tok, oid)
+            rec.update({"new_file": new_fn, "old_pdf_removed": removed, "sync": res})
+        out.append(rec)
+    return JSONResponse(jsonable_encoder({"ok": True, "step": step, "fixes": out}))
