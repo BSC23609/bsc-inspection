@@ -24,10 +24,21 @@ jobs:
     steps:
       - name: Sort logs by Date
         run: |
-          resp=$(curl -fsS --max-time 300 -G "https://qms.bharatsteels.in/admin/sort-logs" \
-                   --data-urlencode "token=BSC@123" \
-                   --data-urlencode "cat=${{ inputs.cat || 'all' }}" \
-                   --data-urlencode "dry=${{ inputs.dry || '0' }}" || echo '{}')
-          echo "$resp"
+          CAT="${{ inputs.cat || 'all' }}"
+          DRY="${{ inputs.dry || '0' }}"
+          if [ "$CAT" = "all" ] || [ -z "$CAT" ]; then
+            CATS="inward quality shearing pdi"
+          else
+            CATS=$(echo "$CAT" | tr ',' ' ')
+          fi
           echo '## Log sort' >> "$GITHUB_STEP_SUMMARY"
-          echo '```json' >> "$GITHUB_STEP_SUMMARY"; echo "$resp" >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+          # One request per log — a single request that reads all four big tables can time
+          # out, so sort each on its own to keep the nightly run reliable.
+          for c in $CATS; do
+            resp=$(curl -fsS --max-time 300 -G "https://qms.bharatsteels.in/admin/sort-logs" \
+                     --data-urlencode "token=BSC@123" \
+                     --data-urlencode "cat=$c" \
+                     --data-urlencode "dry=$DRY" || echo "{\"ok\":false,\"cat\":\"$c\",\"error\":\"request failed\"}")
+            echo "$c: $resp"
+            echo "- \`$c\`: $resp" >> "$GITHUB_STEP_SUMMARY"
+          done
