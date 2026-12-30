@@ -1134,3 +1134,105 @@ async def inward_import(token: str = Query(""), step: str = Query("preview"),
                          "new": len(new), "already_in_log": len(data) - len(new),
                          "existing_refs": [r["Ref"] for r in data if r["Ref"] in refs][:20],
                          "columns": cols})
+
+
+# ---------------------------------------------------------------------------
+# Inward coil-number corrections (Dec 2026): reports saved under a mistyped coil number.
+# (app record id or None for log-only rows, inspection date, coil as typed, SAP coil number)
+INWARD_TYPO_FIXES = [
+    (None, "2026-03-26", "NE12719", "NE127194"),
+    (None, "2026-03-26", "NE1227091", "NE127091"),
+    (None, "2026-03-27", "NE128432", "NE128492"),
+    (None, "2026-04-01", "NE129377", "NE129577"),
+    (None, "2026-04-16", "Ne13591", "NE135981"),
+    (None, "2026-04-16", "NE1355956", "NE135956"),
+    (None, "2026-04-18", "26028257", "26028259"),
+    (None, "2026-06-03", "NF016993", "NF015993"),
+    (None, "2026-06-20", "CRF23490", "CRE23490"),
+    (None, "2026-06-25", "NF0903", "NH0903"),
+    (None, "2026-06-25", "NF0908", "NH0908"),
+    (None, "2026-07-15", "26560283", "26569283"),
+    (None, "2026-08-08", "56133016703", "561332016703"),
+    (None, "2026-08-17", "N12818", "NI2818"),
+    (None, "2026-08-17", "N12820", "NI2820"),
+    (None, "2026-08-21", "NF04749", "NF047492"),
+    (None, "2026-09-01", "561352016352", "561332016352"),
+    (None, "2026-09-02", "56133016669", "561332016669"),
+    (None, "2026-09-02", "5613320169140", "561332016940"),
+    (38, "2026-10-22", "26356734", "26350734"),
+    (55, "2026-10-28", "NF068777", "NF068177"),
+    (54, "2026-10-28", "NF070624", "NF070524"),
+    (76, "2026-11-05", "NF673383", "NF073383"),
+    (63, "2026-11-02", "2635803", "26357803"),
+    (283, "2026-12-17", "NF088730", "NF088930"),
+    (285, "2026-12-17", "NF89009", "NF089009"),
+    (295, "2026-12-18", "NF089283", "NF089282"),
+    (318, "2026-12-26", "D263826203", "D263826103"),
+]
+
+
+@router.get("/inward-typofix")
+async def inward_typofix(token: str = Query(""), step: str = Query("preview")):
+    _auth(token)
+    from . import coil as K
+    from .. import odsync
+    from ..pdfgen import build_coil_pdf
+    tok = await graph.get_token()
+    iid = await graph.get_item_id(tok, K.INWARD_XLSX)
+    cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    rcol, bcol = hmap["ref"], hmap["batch no"]
+    out = []
+    for rid, d, old, new in INWARD_TYPO_FIXES:
+        rec = {"id": rid, "date": d, "old": old, "new": new}
+        if rid:
+            r = await db.fetchrow("SELECT id, batch_number, file_name, log_date FROM coil_inward WHERE id=$1", rid)
+            if not r or _norm(r["batch_number"]) != _norm(old):
+                rec["skip"] = f"record batch is {r and r['batch_number']!r}"; out.append(rec); continue
+            rec["old_file"] = r["file_name"]
+            if step == "apply":
+                old_fn = r["file_name"] or ""
+                await db.execute("UPDATE coil_inward SET batch_number=$1, file_name=NULL WHERE id=$2", new, rid)
+                res = await K.od_sync(rid, excel=True, pdf=True, excel_update_ref=old_fn)
+                nf = await db.fetchval("SELECT file_name FROM coil_inward WHERE id=$1", rid)
+                removed = False
+                if old_fn and old_fn != nf:
+                    oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(r['log_date'])}/{old_fn}.pdf")
+                    if oid:
+                        removed = await graph.delete_item(tok, oid)
+                rec.update({"new_file": nf, "old_pdf_removed": removed,
+                            "errors": (res or {}).get("errors") if isinstance(res, dict) else None})
+            out.append(rec); continue
+        hits = []
+        for i, x in enumerate(rows):
+            pr = K._inward_record(x, hmap)
+            if _norm(pr.get("batch_number")) == _norm(old) and str(pr.get("log_date"))[:10] == d:
+                hits.append(i)
+        rec["log_rows"] = [i + 2 for i in hits]
+        if len(hits) != 1:
+            rec["skip"] = f"{len(hits)} log rows match"; out.append(rec); continue
+        i = hits[0]
+        row = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+        row = ["" if v is None else v for v in row]
+        old_ref = str(row[rcol] or "")
+        tail = old_ref[old_ref.index("_("):] if "_(" in old_ref else f"_({d[8:10]}-{d[5:7]}-{d[:4]})_Inward"
+        new_ref = f"{new}{tail}"
+        rec.update({"old_ref": old_ref, "new_ref": new_ref})
+        if step == "apply":
+            row[rcol] = new_ref; row[bcol] = new
+            await graph.update_table_row(tok, iid, K.INWARD_TABLE, i, row)
+            pr = K._inward_record(row, hmap); pr.setdefault("id", "")
+            ci, si = await K._coil_imgs(tok, pr)
+            dfold = odsync.month_date(pr.get("log_date"))
+            await graph.upload_file(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{dfold}/{new_ref}.pdf",
+                                    build_coil_pdf(pr, ci, si), "application/pdf")
+            removed = False
+            if old_ref and old_ref != new_ref:
+                oid = await graph.get_item_id(tok, f"{ONEDRIVE_BASE}/Inward/PDF/{dfold}/{old_ref}.pdf")
+                if oid:
+                    removed = await graph.delete_item(tok, oid)
+            rec["old_pdf_removed"] = removed
+        out.append(rec)
+    if step == "apply":
+        K._bust_legacy_cache()
+    return JSONResponse(jsonable_encoder({"ok": True, "step": step, "fixes": out}))
