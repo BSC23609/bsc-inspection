@@ -1074,3 +1074,63 @@ async def shear_correct(token: str = Query(""), step: str = Query("preview"),
                          "not_found": [p["file"] for p in plan if p["log_row"] is None],
                          "with_neon": [p for p in plan if p["neon"]],
                          "changed": [p for p in plan if p["changes"]]})
+
+
+# ---------------------------------------------------------------------------
+# Inward backfill (Dec 2026): team-entered inward readings for SAP coil receipts that
+# had no inward report. Rows are appended to Inward_Log.xlsx and a PDF built for each.
+INWARD_IMPORT_JSON = f"{ONEDRIVE_BASE}/Quality/Inward_Import.json"
+
+
+@router.get("/inward-import")
+async def inward_import(token: str = Query(""), step: str = Query("preview"),
+                        skip: int = Query(0), limit: int = Query(20)):
+    _auth(token)
+    from . import coil as K
+    from .. import odsync
+    from ..pdfgen import build_coil_pdf
+    tok = await graph.get_token()
+    txt = await graph.read_text(tok, INWARD_IMPORT_JSON)
+    if not txt:
+        raise HTTPException(404, "Inward_Import.json not found")
+    data = json.loads(txt)
+    iid = await graph.get_item_id(tok, K.INWARD_XLSX)
+    cols, rows = await graph.read_table(tok, iid, K.INWARD_TABLE)
+    hmap = xlsxlog.header_map(cols)
+    rcol = hmap["ref"]
+    refs = {str(xlsxlog.cell_at(r, rcol) or ""): i for i, r in enumerate(rows)}
+
+    if step == "pdfs":
+        done, errs = [], []
+        for rec in data[skip:skip + limit]:
+            i = refs.get(rec["Ref"])
+            if i is None:
+                errs.append({"ref": rec["Ref"], "error": "not in log yet"}); continue
+            r = list(rows[i]) + [""] * (len(cols) - len(rows[i]))
+            pr = K._inward_record(r, hmap)
+            pr.setdefault("id", "")
+            path = f"{ONEDRIVE_BASE}/Inward/PDF/{odsync.month_date(pr.get('log_date'))}/{rec['Ref']}.pdf"
+            try:
+                await graph.upload_file(tok, path, build_coil_pdf(pr), "application/pdf")
+                done.append(path.split("/PDF/", 1)[1])
+            except Exception as e:
+                errs.append({"ref": rec["Ref"], "error": f"{type(e).__name__}: {str(e)[:200]}"})
+        return JSONResponse({"ok": not errs, "total": len(data), "saved": len(done), "files": done[:5],
+                             "errors": errs, "remaining": max(0, len(data) - skip - limit)})
+
+    new = [rec for rec in data if rec["Ref"] not in refs]
+    if step == "apply":
+        payload = []
+        for rec in new:
+            vals = {k.strip().lower(): v for k, v in rec.items()}
+            payload.append([vals.get(str(c).strip().lower(), "") for c in cols])
+        added = 0
+        for k in range(0, len(payload), 25):
+            await graph.add_table_rows(tok, iid, K.INWARD_TABLE, payload[k:k + 25])
+            added += len(payload[k:k + 25])
+        return JSONResponse({"ok": True, "step": "apply", "added": added,
+                             "skipped_existing": len(data) - len(new)})
+    return JSONResponse({"ok": True, "step": "preview", "total": len(data), "log_rows": len(rows),
+                         "new": len(new), "already_in_log": len(data) - len(new),
+                         "existing_refs": [r["Ref"] for r in data if r["Ref"] in refs][:20],
+                         "columns": cols})
