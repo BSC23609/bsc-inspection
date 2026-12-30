@@ -535,8 +535,18 @@ async def rejection_objective(token: str = Query(default=""),
         months.append({"month": mm, "rejected": rj, "produced": pc,
                        "pct": round(pct * 100, 2) if pct is not None else None})
 
+    if write == 9:        # debug: show what Graph returns + how detection maps it
+        gtok = await graph.get_token()
+        grid = await graph.range_text_drive(
+            gtok, REJOBJ_DRIVE, REJOBJ_ITEM, REJOBJ_SHEET, "A1:S14")
+        obj_row, month_col, fy_col = _locate_rejobj(1, grid)
+        hdr = next((row for row in grid if sum(1 for c in row if _hdr_month(c)) >= 6), [])
+        return _json({"debug": True, "obj_row": obj_row, "fy_col": fy_col,
+                      "month_col": month_col, "header_row": hdr,
+                      "row13": grid[12] if len(grid) > 12 else None})
+
     wrote = None
-    if write:
+    if write == 1:
         gtok = await graph.get_token()
         # explicit-address read (row 0 = row 1, col 0 = col A) — reliable index mapping
         grid = await graph.range_text_drive(
