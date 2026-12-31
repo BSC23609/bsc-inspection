@@ -35,6 +35,14 @@ PDI_HEADERS = ["Report No", "Date", "Customer", "SO No", "Slip No", "Dispatch Da
                "Inspected By", "Reviewed By", "Approved By", "Created By", "Created At", "Remarks"]
 
 
+def _xl_dt(v):
+    """An Excel serial date-time read back through Graph -> 'dd-Mon-yyyy HH:MM' text."""
+    try:
+        return (datetime(1899, 12, 30) + timedelta(days=float(v))).strftime("%d-%b-%Y %H:%M")
+    except Exception:
+        return v
+
+
 def _item_blank(it: dict) -> bool:
     if not isinstance(it, dict):
         return True
@@ -239,7 +247,7 @@ async def pdi_rebuild_log(token: str = Query(default=""), emp: Optional[dict] = 
                         pass
                     carried.append([rno, dv, str(g("customer") or "").strip()] + [""] * 17 +
                                    [g("inspected by"), g("reviewed by"), g("approved by"), g("created by"),
-                                    g("created at"), "Deleted in app - item details no longer available"])
+                                    _xl_dt(g("created at")), "Deleted in app - item details no longer available"])
         wb = Workbook(); ws = wb.active; ws.title = "Sheet1"
         ws.append(PDI_HEADERS)
         allrows = []
