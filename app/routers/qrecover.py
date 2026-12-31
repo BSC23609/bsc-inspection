@@ -1730,3 +1730,20 @@ async def audit_pdfs(token: str = Query(""), stream: str = Query("inward"), step
         await graph.upload_file(tok, f"{base}/{stream}_scan.json", json.dumps(allr).encode(), "application/json")
         return JSONResponse({"ok": True, "files": len(files), "scanned": len(allr)})
     raise HTTPException(400, "step?")
+
+
+@router.get("/audit-db")
+async def audit_db(token: str = Query(""), table: str = Query("coil_inward")):
+    """Read-only: dump one inspection table (minus binary/photo columns) to Quality/audit/db_<table>.json."""
+    _auth(token)
+    if table not in ("coil_inward", "quality_inspection", "shearing_inspection", "pdi_reports"):
+        raise HTTPException(400, "table?")
+    cols = await db.fetch("SELECT column_name, data_type FROM information_schema.columns WHERE table_name=$1", table)
+    keep = [c["column_name"] for c in cols if c["data_type"] not in ("bytea",)
+            and not c["column_name"].endswith(("_photo", "_img", "_image"))]
+    rows = await db.fetch(f"SELECT {', '.join(chr(34) + k + chr(34) for k in keep)} FROM {table}")
+    out = [dict(r) for r in rows]
+    tok = await graph.get_token()
+    await graph.upload_file(tok, f"{ONEDRIVE_BASE}/Quality/audit/db_{table}.json",
+                            json.dumps(jsonable_encoder(out), default=str).encode(), "application/json")
+    return JSONResponse({"ok": True, "rows": len(out), "cols": keep})
