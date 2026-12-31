@@ -142,6 +142,20 @@ _DIM3 = re.compile(r"(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.
 _DIM2 = re.compile(r"(\d+(?:\.\d+)?)\s*(?:MM)?\s*[xX]\s*(\d+(?:\.\d+)?)")
 
 
+def op_length(row) -> str:
+    """Cut length (mm) for a production entry, taken straight from SAP's L_U_OPLength
+    (exposed in the insp_production feed as the 'OutLength' column). Returns '' when the
+    feed doesn't carry it yet, so callers can fall back to parsing the description."""
+    v = str(row.get("OutLength") or row.get("OPLength") or "").strip()
+    if not v:
+        return ""
+    try:
+        f = float(v)
+        return str(int(round(f))) if f > 0 else ""
+    except ValueError:
+        return v
+
+
 def parse_dims(desc) -> dict:
     """Pull thickness / width / length out of an item description, e.g.
     'SAIL HR COIL 8MMX1250' -> (8, 1250, '');  'HR SHEET 02X1250X2500' -> (02,1250,2500)."""
