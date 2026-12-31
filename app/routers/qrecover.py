@@ -1596,6 +1596,7 @@ async def pdi_import(token: str = Query(""), step: str = Query("preview"), skip:
     _auth(token)
     from datetime import date as _d
     from . import pdi as P
+    from .. import odsync
     await P.ensure_table()
     tok = await graph.get_token()
     reps = json.loads(await graph.read_text(tok, PDI_IMPORT_JSON) or "[]")
