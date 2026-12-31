@@ -1764,10 +1764,26 @@ async def audit_pdfs(token: str = Query(""), stream: str = Query("inward"), step
                              "remaining": max(0, len(files) - skip - limit)})
     if step == "merge":
         allr = []
-        for ch in sorted(await graph.list_children(tok, base), key=lambda c: c["name"]):
+        want = {f["path"] for f in files}
+        seen, missing = {}, []
+        for ch in sorted(await _audit_children(tok, base), key=lambda c: c["name"]):
             if ch["name"].startswith(f"{stream}_scan_") and ch["name"] != f"{stream}_scan.json":
-                allr += json.loads((await graph.download_item(tok, ch["id"])).decode())
+                raw = None
+                for _k in range(5):
+                    raw = await graph.download_item(tok, ch["id"])
+                    if raw:
+                        break
+                    await asyncio.sleep(2 + 2 * _k)
+                if not raw:
+                    missing.append(ch["name"])
+                    continue
+                for rec in json.loads(raw.decode()):
+                    if rec.get("path") in want and ("text" in rec or rec.get("path") not in seen):
+                        seen[rec["path"]] = rec
+        allr = sorted(seen.values(), key=lambda r: r["path"])
         await graph.upload_file(tok, f"{base}/{stream}_scan.json", json.dumps(allr).encode(), "application/json")
+        if missing:
+            return JSONResponse({"ok": False, "missing_chunks": missing, "scanned": len(allr)})
         return JSONResponse({"ok": True, "files": len(files), "scanned": len(allr)})
     raise HTTPException(400, "step?")
 
