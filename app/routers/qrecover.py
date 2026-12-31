@@ -1703,14 +1703,28 @@ async def audit_pdfs(token: str = Query(""), stream: str = Query("inward"), step
         files.sort(key=lambda f: f["path"])
         await graph.upload_file(tok, f"{base}/{stream}_files.json", json.dumps(files).encode(), "application/json")
         return JSONResponse({"ok": True, "files": len(files)})
-    files = json.loads(await graph.read_text(tok, f"{base}/{stream}_files.json") or "[]")
+    files = []
+    for _try in range(4):
+        fid = await graph.get_item_id(tok, f"{base}/{stream}_files.json")
+        raw = await graph.download_item(tok, fid) if fid else None
+        if raw:
+            files = json.loads(raw.decode())
+            break
+        await asyncio.sleep(1.5)
+    if not files:
+        return JSONResponse({"ok": False, "error": "file list not readable yet"}, status_code=503)
     if step == "scan":
         sem = asyncio.Semaphore(8)
 
         async def one(f):
             async with sem:
                 try:
-                    b = await graph.download_item(tok, f["id"])
+                    b = None
+                    for _t in range(3):
+                        b = await graph.download_item(tok, f["id"])
+                        if b:
+                            break
+                        await asyncio.sleep(1)
                     rd = PdfReader(io.BytesIO(b))
                     t = (rd.pages[0].extract_text() or "")
                     return {"path": f["path"], "pages": len(rd.pages), "text": t[:1500]}
