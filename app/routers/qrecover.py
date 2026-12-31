@@ -1762,6 +1762,39 @@ async def audit_pdfs(token: str = Query(""), stream: str = Query("inward"), step
         return JSONResponse({"ok": True, "total": len(files), "scanned": len(res),
                              "errors": sum(1 for r in res if "error" in r),
                              "remaining": max(0, len(files) - skip - limit)})
+    if step == "retry":
+        fid = await graph.get_item_id(tok, f"{base}/{stream}_scan.json")
+        cur = json.loads((await graph.download_item(tok, fid)).decode()) if fid else []
+        have = {r["path"]: r for r in cur}
+        todo = [f for f in files if "text" not in have.get(f["path"], {})][:limit]
+        sem = asyncio.Semaphore(3)
+
+        async def one2(f):
+            async with sem:
+                last = ""
+                for _t in range(5):
+                    try:
+                        b = await graph.download_item(tok, f["id"])
+                        if not b:
+                            last = "empty download"
+                            await asyncio.sleep(2 + 2 * _t)
+                            continue
+                        rd = PdfReader(io.BytesIO(b))
+                        t = (rd.pages[0].extract_text() or "")
+                        return {"path": f["path"], "pages": len(rd.pages), "text": t[:1500], "bytes": len(b)}
+                    except Exception as e:
+                        last = f"{type(e).__name__}: {str(e)[:120]}"
+                        if b:
+                            break
+                return {"path": f["path"], "error": last, "bytes": len(b or b"")}
+        for r in await asyncio.gather(*[one2(f) for f in todo]):
+            have[r["path"]] = r
+        allr = sorted(have.values(), key=lambda r: r["path"])
+        await graph.upload_file(tok, f"{base}/{stream}_scan.json", json.dumps(allr).encode(), "application/json")
+        errs = [r for r in allr if "text" not in r]
+        return JSONResponse({"ok": True, "tried": len(todo), "records": len(allr), "files": len(files),
+                             "still_bad": len(errs) + (len(files) - len(allr)),
+                             "sample": [r.get("error") for r in errs[:5]]})
     if step == "merge":
         allr = []
         want = {f["path"] for f in files}
