@@ -22,7 +22,7 @@ from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2026-12-31-v5-newfile"
+ANALYSIS_BUILD = "2026-12-31-v6-inspbasis"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
@@ -515,24 +515,26 @@ async def rejection_objective(token: str = Query(default=""),
     y = year or date.today().year
     d1, d2 = date(y, 1, 1), date(y, 12, 31)
 
-    rej = defaultdict(int)        # month -> rejected pieces (Shearing + CTL)
+    # Basis: rejected pieces / pieces INSPECTED (sheets_measured) per month, Shearing + CTL.
+    rej = defaultdict(int)        # month -> rejected pieces
+    insp = defaultdict(int)       # month -> pieces inspected (sheets_measured)
     for tbl, dcol in (("quality_inspection", "log_date"), ("shearing_inspection", "log_date")):
         rows = await db.fetch(
-            f"SELECT {dcol} AS d, payload FROM {tbl} WHERE {dcol} BETWEEN $1 AND $2", d1, d2)
+            f"SELECT {dcol} AS d, sheets_measured, payload FROM {tbl} "
+            f"WHERE {dcol} BETWEEN $1 AND $2", d1, d2)
         for r in rows:
             mstr = _month(r["d"])
             if not mstr:
                 continue
             mm = int(mstr[5:7])
             rej[mm] += sum(int(_num(q) or 0) for _, q in _rejections(r["payload"]))
-
-    prod = await _sap_pieces_by_month(y)
+            insp[mm] += int(_num(r.get("sheets_measured")) or 0)
 
     months = []
     for mm in range(1, 13):
-        rj, pc = int(rej.get(mm, 0)), int(prod.get(mm, 0))
+        rj, pc = int(rej.get(mm, 0)), int(insp.get(mm, 0))
         pct = (rj / pc) if pc else None
-        months.append({"month": mm, "rejected": rj, "produced": pc,
+        months.append({"month": mm, "rejected": rj, "inspected": pc,
                        "pct": round(pct * 100, 2) if pct is not None else None})
 
     if write == 9:        # debug: show what Graph returns + how detection maps it
@@ -582,5 +584,5 @@ async def rejection_objective(token: str = Query(default=""),
                 wrote["meta"] = mcell
 
     return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y,
-                  "basis": "SAP total production (completed output pcs, scrap excl)",
+                  "basis": "rejected pieces / pieces inspected (sheets_measured), Shearing + CTL",
                   "months": months, "wrote": wrote})
