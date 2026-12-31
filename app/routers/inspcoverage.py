@@ -149,7 +149,7 @@ async def _pdi_sos(d1, d2):
 
 
 async def _wheels_delivery_kinds() -> dict:
-    """DocNum -> 'scrap' | 'items' from the SAP Wheels India job-work statement (DC lines).
+    """DocNum -> 'scrap' (only scrap / CTL end bits) | 'items' from the SAP Wheels India job-work statement (DC lines).
     A Wheels delivery with no DC line at all is a cancelled delivery / cancellation document."""
     kinds = {}
     try:
@@ -161,7 +161,9 @@ async def _wheels_delivery_kinds() -> dict:
         if (r.get("DocType") or "") != "DC":
             continue
         dn = str(r.get("DocNum") or "").strip()
-        scrap = "SCRAP" in (r.get("ItemName") or "").upper()
+        nm = (r.get("ItemName") or "").upper()
+        # PDI is not required for scrap or CTL end bits / samples (the generic "...XCTL" plate items)
+        scrap = "SCRAP" in nm or re.search(r"X\s*CTL", nm) is not None
         kinds[dn] = "scrap" if scrap and kinds.get(dn, "scrap") == "scrap" else "items"
     return kinds
 
@@ -191,7 +193,7 @@ def _predispatch(disp, pdi_sos, kinds):
         if kinds and not ks:
             cancelled.append(dict(rec, note="Cancelled delivery - no delivered items in SAP"))
         elif ks == {"scrap"}:
-            not_req.append(dict(rec, note="Scrap only - PDI not required"))
+            not_req.append(dict(rec, note="Scrap / CTL end bits only - PDI not required"))
         else:
             need[so] = rec
     missing = sorted(need.values(), key=lambda r: (r["customer"], r["date"]))
