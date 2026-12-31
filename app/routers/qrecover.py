@@ -1672,3 +1672,61 @@ async def pdi_sofix(token: str = Query(""), step: str = Query("preview")):
             await db.execute("UPDATE pdi_reports SET items=$1, updated_at=now() WHERE report_no=$2", new, rno)
             await P.od_sync(rno, dedupe=True)
     return JSONResponse(jsonable_encoder({"ok": True, "step": step, "items": out}))
+
+
+AUDIT_ROOTS = {"inward": "Inward/PDF", "ctl": "Quality/PDF", "shearing": "Shearing/PDF", "pdi": "Pre-Delivery/PDF"}
+
+
+@router.get("/audit-pdfs")
+async def audit_pdfs(token: str = Query(""), stream: str = Query("inward"), step: str = Query("list"),
+                     skip: int = Query(0), limit: int = Query(40)):
+    """Read-only 360 audit helper. list -> walk <stream>/PDF/** and save the file list;
+    scan -> read page-1 text of PDFs [skip, skip+limit) and save the header facts;
+    merge -> combine the scan chunks into Quality/audit/<stream>_scan.json."""
+    _auth(token)
+    import asyncio
+    from pypdf import PdfReader
+    if stream not in AUDIT_ROOTS:
+        raise HTTPException(400, "stream?")
+    tok = await graph.get_token()
+    base = f"{ONEDRIVE_BASE}/Quality/audit"
+    if step == "list":
+        files, stack = [], [f"{ONEDRIVE_BASE}/{AUDIT_ROOTS[stream]}"]
+        while stack:
+            p = stack.pop()
+            for ch in await graph.list_children(tok, p):
+                if ch["is_folder"]:
+                    stack.append(f"{p}/{ch['name']}")
+                elif ch["name"].lower().endswith(".pdf"):
+                    files.append({"id": ch["id"], "path": f"{p}/{ch['name']}"[len(ONEDRIVE_BASE) + 1:],
+                                  "size": ch["size"], "modified": ch["modified"]})
+        files.sort(key=lambda f: f["path"])
+        await graph.upload_file(tok, f"{base}/{stream}_files.json", json.dumps(files).encode(), "application/json")
+        return JSONResponse({"ok": True, "files": len(files)})
+    files = json.loads(await graph.read_text(tok, f"{base}/{stream}_files.json") or "[]")
+    if step == "scan":
+        sem = asyncio.Semaphore(8)
+
+        async def one(f):
+            async with sem:
+                try:
+                    b = await graph.download_item(tok, f["id"])
+                    rd = PdfReader(io.BytesIO(b))
+                    t = (rd.pages[0].extract_text() or "")
+                    return {"path": f["path"], "pages": len(rd.pages), "text": t[:1500]}
+                except Exception as e:
+                    return {"path": f["path"], "error": f"{type(e).__name__}: {str(e)[:120]}"}
+        res = await asyncio.gather(*[one(f) for f in files[skip:skip + limit]])
+        await graph.upload_file(tok, f"{base}/{stream}_scan_{skip:05d}.json", json.dumps(res).encode(),
+                                "application/json")
+        return JSONResponse({"ok": True, "total": len(files), "scanned": len(res),
+                             "errors": sum(1 for r in res if "error" in r),
+                             "remaining": max(0, len(files) - skip - limit)})
+    if step == "merge":
+        allr = []
+        for ch in sorted(await graph.list_children(tok, base), key=lambda c: c["name"]):
+            if ch["name"].startswith(f"{stream}_scan_") and ch["name"] != f"{stream}_scan.json":
+                allr += json.loads((await graph.download_item(tok, ch["id"])).decode())
+        await graph.upload_file(tok, f"{base}/{stream}_scan.json", json.dumps(allr).encode(), "application/json")
+        return JSONResponse({"ok": True, "files": len(files), "scanned": len(allr)})
+    raise HTTPException(400, "step?")
