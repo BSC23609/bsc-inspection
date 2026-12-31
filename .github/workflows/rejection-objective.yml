@@ -1,0 +1,21 @@
+name: rejection-objective
+on:
+  workflow_dispatch:
+    inputs:
+      year:
+        description: "Year to compute/write (blank = current)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "35 4 * * *"   # 10:05 IST daily — write the final-inspection rejection row
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compute and write rejection objective
+        run: |
+          Y="${{ inputs.year }}"
+          curl -fsS --max-time 180 -G "https://qms.bharatsteels.in/analysis/rejection-objective" \
+            --data-urlencode "token=BSC@123" \
+            ${Y:+--data-urlencode "year=$Y"} \
+            --data-urlencode "write=1" | jq .
