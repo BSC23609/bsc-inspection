@@ -189,10 +189,12 @@ async def _weekly_incomplete_inspection(days: int) -> dict:
     inward = [r for r in inward_all if idata.is_coil_desc(r.get("Descr", ""))]
     for r in inward:
         dd = idata.parse_dims(r.get("Descr", "")); r["thk"], r["wid"] = dd["thk"], dd["wid"]
+    _clen = idata.best_cut_lengths(prod)
     for r in prod:
         dd = idata.parse_dims(r.get("OutDescr") or r.get("InDescr") or "")
         r["thk"], r["wid"] = dd["thk"], dd["wid"]
-        r["len"] = idata.op_length(r) or dd["len"]   # cut length direct from SAP L_U_OPLength
+        # length: SAP L_U_OPLength if the feed carries it, else the coil's main plate-cut length
+        r["len"] = idata.op_length(r) or _clen.get((r.get("Process"), r.get("CoilNo"))) or dd["len"]
     (inward_keys, _mi), (ctl_keys, _mc), (shear_keys, _ms), pdi_sos = await asyncio.gather(
         _inward_keys(None, None, True), _ctl_keys(None, None, True),
         _shearing_keys(None, None, True), _pdi_sos(s1, s2))
@@ -306,10 +308,11 @@ async def coverage(request: Request,
     for r in inward:
         d = idata.parse_dims(r.get("Descr", ""))
         r["thk"], r["wid"] = d["thk"], d["wid"]
+    _clen = idata.best_cut_lengths(prod)
     for r in prod:
         d = idata.parse_dims(r.get("OutDescr") or r.get("InDescr") or "")
         r["thk"], r["wid"] = d["thk"], d["wid"]
-        r["len"] = idata.op_length(r) or d["len"]    # cut length direct from SAP L_U_OPLength
+        r["len"] = idata.op_length(r) or _clen.get((r.get("Process"), r.get("CoilNo"))) or d["len"]
 
     lg = bool(legacy)
     # Match SAP ops against ALL recorded inspections (None dates), not only inspections whose

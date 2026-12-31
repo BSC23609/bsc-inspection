@@ -142,6 +142,30 @@ _DIM3 = re.compile(r"(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.\d+)?)\s*[xX]\s*(\d+(?:\.
 _DIM2 = re.compile(r"(\d+(?:\.\d+)?)\s*(?:MM)?\s*[xX]\s*(\d+(?:\.\d+)?)")
 
 
+def best_cut_lengths(rows) -> dict:
+    """{(Process, CoilNo) -> cut length (mm, str)} for a set of production rows.
+    Takes the largest numeric length found in the OUTPUT-plate descriptions of each coil,
+    skipping scrap lines and the 'CTL' (variable-length) placeholder — so a coil whose main
+    cut is e.g. 'HR PLATE 10X2000X2500XE250' reports 2500 even when another of its output
+    rows is 'MS SCRAP' or '...X2000XCTLX...'."""
+    best = {}
+    for r in rows:
+        d = parse_dims(r.get("OutDescr") or "")
+        ln = d.get("len") or ""
+        if not ln:
+            continue
+        try:
+            f = float(ln)
+        except ValueError:
+            continue
+        if f <= 0:
+            continue
+        k = (r.get("Process"), r.get("CoilNo"))
+        if f > best.get(k, 0.0):
+            best[k] = f
+    return {k: (str(int(v)) if v == int(v) else str(v)) for k, v in best.items()}
+
+
 def op_length(row) -> str:
     """Cut length (mm) for a production entry, taken straight from SAP's L_U_OPLength
     (exposed in the insp_production feed as the 'OutLength' column). Returns '' when the
