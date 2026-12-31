@@ -97,7 +97,7 @@ _ensured = False
 # Bump this string whenever the ensure_tables() DDL changes, so one request after a
 # deploy re-applies the schema and every later request skips it (big per-request speedup).
 SCHEMA_VER = "2026-12-26a"   # bump when adding/altering a table so ensure_tables re-runs the DDL
-MAINT_BUILD = "2026-11-05-v75-restore-open-option"   # bump on each deploy to confirm Vercel updated
+MAINT_BUILD = "2026-12-31-v76-corrected-timing-sheets"   # bump on each deploy to confirm Vercel updated
 ASSIGN_SEED_KEY = "assign_seed_v1"   # one-time load of per-checkpoint user assignments
 NEW_MACHINES_SEED_KEY = "new_machines_seed_v1"   # one-time load of the 5 SHED-B machines (015,017,018,019,020)
 FULL_RESEED_KEY = "full_reseed_from_xlsx_v1"   # one-time: rebuild ALL machines from the Oct-2026 checklist workbook
@@ -3177,6 +3177,24 @@ async def _file_breakdown_report(bd: dict, assignee_names: str):
                 "resolution": bd.get("resolution"), "cause": cause_txt or "--",
                 "wo_label": _wl, "category": _cat,
                 "qr_url": "https://qms.bharatsteels.in/maint"}
+        # corrected downtime timing vs actual SAP production (best-effort)
+        try:
+            from .. import maint_correct
+            _cl = bd.get("closed_at")
+            def _ist_hm(v):
+                if isinstance(v, datetime):
+                    try: v = v.astimezone(IST)
+                    except Exception: pass
+                    return v.strftime("%H:%M")
+                return None
+            _cc = maint_correct.correct(await _prod_intervals(), bd.get("asset_code"),
+                                        raised, _ist_hm(raised), _ist_hm(_cl))
+            if _cc.get("changed"):
+                meta["corr_changed"] = True
+                meta["corr_start"] = _cc["start"]; meta["corr_end"] = _cc["end"]
+                meta["corr_orig"] = f"{_ist_hm(raised) or '--'}–{_ist_hm(_cl) or '--'}"
+        except Exception as _e:
+            print("[maint] report timing correction skipped:", str(_e)[:150])
         pdf = maint_pdf.build_breakdown_report(meta)
         code = _safe_code(bd.get("asset_code"))
         folder = _machine_folder(bd.get("asset_code"), bd.get("asset_name"))
@@ -7885,6 +7903,29 @@ async def test_overdue(token: str = Query(default=""), to: str = Query(default="
                   "wati_reply": detail})
 
 
+_PROD_CACHE = {"ts": 0.0, "prod": {}}
+
+
+async def _prod_intervals():
+    """SAP production windows (Coil In→Coil OUT) per machine/date, for corrected downtime
+    timings. Cached ~10 min; best-effort (returns {} if the feed is unreachable)."""
+    import time as _t
+    if _PROD_CACHE["prod"] and (_t.time() - _PROD_CACHE["ts"] < 600):
+        return _PROD_CACHE["prod"]
+    try:
+        from .. import dpr_build, maint_correct
+        _raw = getattr(_cfg, "CONSUMER_DATA_BASE",
+                       "https://raw.githubusercontent.com/BSC23609/bsc-stock-data/main/")
+        async with httpx.AsyncClient(timeout=30) as _c:
+            _r = await _c.get(_raw + "dpr_lines.csv", params={"t": datetime.now().timestamp()})
+            _r.raise_for_status()
+            _PROD_CACHE["prod"] = maint_correct.build_intervals(dpr_build.read_csv(_r.text))
+            _PROD_CACHE["ts"] = _t.time()
+    except Exception as e:
+        print("[maint] production feed unavailable for corrected timings:", str(e)[:200])
+    return _PROD_CACHE["prod"]
+
+
 @router.get("/admin/export-onedrive")
 async def export_onedrive(token: str = Query(default=""), emp: dict = Depends(current_employee)):
     """Generate the Maintenance Log / Machine History Card workbook from the app's
@@ -7899,7 +7940,8 @@ async def export_onedrive(token: str = Query(default=""), emp: dict = Depends(cu
     bds = await db.fetch("SELECT * FROM maint_breakdowns ORDER BY raised_at")
     assets = await db.fetch("SELECT * FROM maint_assets ORDER BY code")
     emps = await db.fetch("SELECT id, name, emp_no FROM employees")
-    content = maint_export.build(logs, bds, assets, emps, holidays=HOLIDAYS)
+    prod = await _prod_intervals()
+    content = maint_export.build(logs, bds, assets, emps, holidays=HOLIDAYS, prod=prod)
     path = f"{ONEDRIVE_BASE}/Maintenance/Maintenance_Log_Machine_History_Card.xlsx"
     try:
         gtoken = await graph.get_token()

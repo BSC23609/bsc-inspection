@@ -19,6 +19,8 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.formatting.rule import DataBarRule, ColorScaleRule
 
+from . import maint_correct
+
 # ---- Bharat Steel "Machine History Card" palette (matches the master template) ----
 NAVY = "1F3864"        # title bands, KPI label strips, table headers
 BLUE = "2E5496"        # section bands (ANALYSIS / RECORD LOG / MONTHLY TREND)
@@ -355,6 +357,63 @@ def _log_sheet(ws, events):
                     ws.cell(r, i).fill = _fill(GREY)
         if e["is_breakdown"]:
             ws.cell(r, 9).fill = _fill(YELLOW)
+        r += 1
+    ws.freeze_panes = f"A{hr+1}"
+    ws.auto_filter.ref = f"A{hr}:{get_column_letter(len(cols))}{max(hr, r-1)}"
+
+
+# ------------------------------------------------------------------ CATEGORY SHEETS
+def _cat_sheet(ws, events, category, prod, title):
+    """One category (Breakdown or Unscheduled PM) with START/END corrected against actual
+    SAP production windows (maint_correct). Same layout as LOG; duplicate rows removed."""
+    cols = ["SI.NO", "DATE", "MAC. NO.", "MACHINE NAME", "DESCRIPTION OF PROBLEM / WORK",
+            "START TIME", "END TIME", "TOTAL HRS", "CATEGORY", "ATTENDED BY",
+            "ACTION TAKEN", "STATUS", "MONTH"]
+    widths = [7, 12, 12, 26, 38, 10, 10, 9, 24, 18, 34, 12, 9]
+    for i, w in enumerate(widths, 1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+    _band(ws, 1, 1, len(cols), title, NAVY, TITLE_FONT, height=24)
+    ws.cell(2, 1, ("Auto-generated daily from the QMS maintenance module. START/END corrected against actual SAP "
+                   "production time (Coil In→Coil OUT) for M/C-001 CTL-1, M/C-002 CTL-2, M/C-015 Shearing; other "
+                   "machines unchanged. One row per job; duplicates removed.")
+            ).font = Font(size=8, italic=True, color="808080")
+    ws.cell(3, 1, ("Corrected time keeps the same duration and is moved to the nearest idle gap when production was "
+                   "NOT running (09:00–19:00). Amber START/END = time corrected. '(+1d)' = ends next day.")
+            ).font = Font(size=8, italic=True, color="808080")
+    hr = 5
+    _thead(ws, hr, cols)
+    r = hr + 1
+    seen = set()
+    rows_out = sorted((e for e in events if e["category"] == category), key=lambda e: e["dt"])
+    n = 0
+    for e in rows_out:
+        key = (_datepart(e["dt"]), e["code"], (e["desc"] or "").strip(), e["start"], e["end"],
+               (e["by"] or "").strip(), (e["action"] or "").strip(), e["status"])
+        if key in seen:
+            continue
+        seen.add(key)
+        n += 1
+        c = maint_correct.correct(prod or {}, e["code"], e["dt"], e["start"], e["end"])
+        start_v = c["start"] or e["start"]
+        end_v = c["end"] or e["end"]
+        vals = [n, _datepart(e["dt"]), e["code"], e["name"], e["desc"], start_v, end_v,
+                e["hrs"] if e["hrs"] is not None else "", e["category"], e["by"], e["action"],
+                e["status"], _month(e["dt"])]
+        for i, v in enumerate(vals, 1):
+            cell = ws.cell(r, i, v)
+            cell.font = BODY_FONT; cell.border = BORDER
+            cell.alignment = CENTER if i in (1, 2, 3, 6, 7, 8, 12, 13) else LEFT
+            if i == 2 and isinstance(v, date):
+                cell.number_format = "dd-mmm-yy"
+            if i == 8 and isinstance(v, (int, float)):
+                cell.number_format = "0.0"
+        if (r - hr) % 2 == 0:
+            for i in range(1, len(cols) + 1):
+                if ws.cell(r, i).fill.patternType is None:
+                    ws.cell(r, i).fill = _fill(GREY)
+        if c["changed"]:
+            ws.cell(r, 6).fill = _fill("FFE699")
+            ws.cell(r, 7).fill = _fill("FFE699")
         r += 1
     ws.freeze_panes = f"A{hr+1}"
     ws.auto_filter.ref = f"A{hr}:{get_column_letter(len(cols))}{max(hr, r-1)}"
@@ -753,7 +812,7 @@ def _readme(ws):
 
 
 # ------------------------------------------------------------------ main
-def build(logs, breakdowns, assets, employees, holidays=None) -> bytes:
+def build(logs, breakdowns, assets, employees, holidays=None, prod=None) -> bytes:
     assets = [dict(a) for a in assets]
     logs = [dict(l) for l in logs]
     breakdowns = [dict(b) for b in breakdowns]
@@ -765,6 +824,10 @@ def build(logs, breakdowns, assets, employees, holidays=None) -> bytes:
     _readme(wb.active); wb.active.title = "README"
     _dashboard(wb.create_sheet("DASHBOARD"), events, assets, months, holidays)
     _log_sheet(wb.create_sheet("LOG"), events)
+    _cat_sheet(wb.create_sheet("Breakdown"), events, CAT_BD, prod,
+               "BREAKDOWN MAINTENANCE — CORRECTED TIMINGS — Bharat Steel (Chennai) Pvt. Ltd.")
+    _cat_sheet(wb.create_sheet("Unscheduled PM"), events, CAT_UNSCHED, prod,
+               "UNSCHEDULED PREVENTIVE MAINTENANCE — CORRECTED TIMINGS — Bharat Steel (Chennai) Pvt. Ltd.")
     used = set()
     for a in sorted(assets, key=lambda x: str(x.get("code") or "")):
         nm = _sheet_name(a.get("code"), a.get("name"))

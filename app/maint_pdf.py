@@ -196,6 +196,10 @@ def build_breakdown_report(meta: dict) -> bytes:
         ("Breakdown type:", meta.get("btype", "--") or "--"),
         ("Status:", meta.get("status", "Open")),
     ]
+    if meta.get("corr_changed"):
+        left.append(("Corrected timing:",
+                     f"{meta.get('corr_start','')}–{meta.get('corr_end','')} "
+                     f"(recorded {meta.get('corr_orig','')}; adjusted to actual production)"))
     right = [
         ("Asset:", f"{meta.get('asset_code','')} - {meta.get('asset_name','')}"),
         ("Category:", meta.get("category", "Breakdown Maintenance")),
