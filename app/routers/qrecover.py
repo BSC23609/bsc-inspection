@@ -1635,3 +1635,40 @@ async def pdi_import(token: str = Query(""), step: str = Query("preview"), skip:
             {"backfill": r["key"]})
         made.append(rno)
     return JSONResponse({"ok": True, "created": len(made), "first": made[:3], "last": made[-3:]})
+
+
+# Wheels India PDI entries with the SO in the wrong field / mistyped (SAP delivery same day confirms)
+PDI_SO_FIXES = {
+    "BSCQMS-PRD-009-121126-02": ("swap", "400557"),
+    "BSCQMS-PRD-009-121126-03": ("swap", "400554"),
+    "BSCQMS-PRD-009-121126-04": ("swap", "400553"),
+    "BSCQMS-PRD-009-081226-01": ("set", "400629"),
+}
+
+
+@router.get("/pdi-sofix")
+async def pdi_sofix(token: str = Query(""), step: str = Query("preview")):
+    _auth(token)
+    from . import pdi as P
+    from .. import odsync
+    out = []
+    for rno, (how, so) in PDI_SO_FIXES.items():
+        r = await db.fetchrow("SELECT items FROM pdi_reports WHERE report_no=$1", rno)
+        if not r:
+            out.append({"report_no": rno, "error": "not found"}); continue
+        items = odsync.as_obj(r["items"], []) or []
+        new = []
+        for it in items:
+            it = dict(it)
+            if how == "swap" and re.sub(r"\D", "", str(it.get("slip") or "")) == so:
+                it["so"], it["slip"] = so, str(it.get("so") or "")
+            elif how == "set" and re.sub(r"\D", "", str(it.get("so") or "")) == "40629":
+                it["so"] = so
+            new.append(it)
+        changed = new != items
+        out.append({"report_no": rno, "before": [(i.get("so"), i.get("slip")) for i in items],
+                    "after": [(i.get("so"), i.get("slip")) for i in new], "changed": changed})
+        if step == "apply" and changed:
+            await db.execute("UPDATE pdi_reports SET items=$1, updated_at=now() WHERE report_no=$2", new, rno)
+            await P.od_sync(rno, dedupe=True)
+    return JSONResponse(jsonable_encoder({"ok": True, "step": step, "items": out}))

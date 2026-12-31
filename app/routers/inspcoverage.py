@@ -142,7 +142,65 @@ async def _pdi_sos(d1, d2):
                 k = idata.so_key(it.get("so"))
                 if k:
                     sos.add(k)
+                sl = idata.so_key(it.get("slip"))      # SO typed into the slip field (Wheels SOs are 400xxx)
+                if sl.startswith("400") and len(sl) == 6 and not k.startswith("400"):
+                    sos.add(sl)
     return sos
+
+
+async def _wheels_delivery_kinds() -> dict:
+    """DocNum -> 'scrap' | 'items' from the SAP Wheels India job-work statement (DC lines).
+    A Wheels delivery with no DC line at all is a cancelled delivery / cancellation document."""
+    kinds = {}
+    try:
+        rows = await idata._csv("wheels_statement_moves.csv")
+    except Exception as e:
+        print("[insp wheels moves]", e)
+        return {}
+    for r in rows:
+        if (r.get("DocType") or "") != "DC":
+            continue
+        dn = str(r.get("DocNum") or "").strip()
+        scrap = "SCRAP" in (r.get("ItemName") or "").upper()
+        kinds[dn] = "scrap" if scrap and kinds.get(dn, "scrap") == "scrap" else "items"
+    return kinds
+
+
+def _predispatch(disp, pdi_sos, kinds):
+    """Wheels India SOs vs PDI. An SO is 'not required' when every live delivery carries only
+    scrap, and 'cancelled' when none of its deliveries has delivered items in SAP."""
+    so_rec, so_docs, so_blank = {}, {}, []
+    for r in [x for x in disp if x.get("Customer") == "Wheels India"]:
+        so = idata.so_key(r.get("SO_No"))
+        rec = {"so": (r.get("SO_No") or "").strip(), "customer": r.get("Customer", ""),
+               "date": (r.get("DispatchDate") or "")[:10], "doc": r.get("DispatchDoc", ""),
+               "doctype": r.get("DocType", "")}
+        if not so:
+            so_blank.append(rec)          # cancellation documents carry no SO
+            continue
+        so_docs.setdefault(so, []).append(str(r.get("DispatchDoc") or "").strip())
+        g = so_rec.get(so)
+        if not g or rec["date"] < g["date"]:
+            so_rec[so] = rec
+    need, done, not_req, cancelled = {}, 0, [], []
+    for so, rec in so_rec.items():
+        if so in pdi_sos:
+            done += 1
+            continue
+        ks = {kinds.get(d) for d in so_docs[so]} - {None} if kinds else {"items"}
+        if kinds and not ks:
+            cancelled.append(dict(rec, note="Cancelled delivery - no delivered items in SAP"))
+        elif ks == {"scrap"}:
+            not_req.append(dict(rec, note="Scrap only - PDI not required"))
+        else:
+            need[so] = rec
+    missing = sorted(need.values(), key=lambda r: (r["customer"], r["date"]))
+    total = done + len(missing)
+    return {"total": total, "inspected": done, "missing_count": len(missing),
+            "coverage_pct": round(100.0 * done / total, 1) if total else 100.0,
+            "missing": missing, "no_so_count": len(so_blank),
+            "not_required_count": len(not_req), "not_required": not_req,
+            "cancelled_count": len(cancelled), "cancelled": cancelled}
 
 
 # ----- coil-stream reconciliation --------------------------------------------
@@ -204,21 +262,7 @@ async def _weekly_incomplete_inspection(days: int) -> dict:
                              "CoilNo", "ProdDate", ctl_keys, extra=("thk", "wid", "len", "MachCode", "Grade"))
     s_shear = _reconcile_coils([r for r in prod if r.get("Process") == "Shearing"],
                                "CoilNo", "ProdDate", shear_keys, extra=("thk", "wid", "MachCode", "Grade"))
-    so_seen = {}
-    for r in [x for x in disp if x.get("Customer") == "Wheels India"]:
-        so = idata.so_key(r.get("SO_No"))
-        if not so:
-            continue
-        rec = {"so": (r.get("SO_No") or "").strip(), "customer": r.get("Customer", ""),
-               "date": (r.get("DispatchDate") or "")[:10]}
-        g = so_seen.get(so)
-        if not g or rec["date"] < g["date"]:
-            so_seen[so] = rec
-    pd_missing = [v for k, v in so_seen.items() if k not in pdi_sos]
-    pd_done = len(so_seen) - len(pd_missing)
-    s_pre = {"total": len(so_seen), "inspected": pd_done, "missing_count": len(pd_missing),
-             "coverage_pct": round(100.0 * pd_done / len(so_seen), 1) if so_seen else 100.0,
-             "missing": sorted(pd_missing, key=lambda r: r["date"])}
+    s_pre = _predispatch(disp, pdi_sos, await _wheels_delivery_kinds())
 
     def stream(key, label, s):
         return {"key": key, "label": label, "total": s["total"], "inspected": s["inspected"],
@@ -330,26 +374,8 @@ async def coverage(request: Request,
     s_shear = _reconcile_coils([r for r in prod if r.get("Process") == "Shearing"],
                                "CoilNo", "ProdDate", shear_keys, extra=("thk", "wid", "MachCode", "Grade"))
 
-    # Pre-dispatch: distinct Sales Orders dispatched, matched to PDI 'so'.
-    # PDI is done for Wheels India only, so Ashok Leyland dispatches are out of scope.
-    so_seen, so_blank = {}, []
-    for r in [x for x in disp if x.get("Customer") == "Wheels India"]:
-        so = idata.so_key(r.get("SO_No"))
-        rec = {"so": (r.get("SO_No") or "").strip(), "customer": r.get("Customer", ""),
-               "date": (r.get("DispatchDate") or "")[:10], "doc": r.get("DispatchDoc", ""),
-               "doctype": r.get("DocType", "")}
-        if not so:
-            so_blank.append(rec)
-            continue
-        g = so_seen.get(so)
-        if not g or rec["date"] < g["date"]:
-            so_seen[so] = rec
-    pd_missing = [v for k, v in so_seen.items() if k not in pdi_sos]
-    pd_done = len(so_seen) - len(pd_missing)
-    pd_missing.sort(key=lambda r: (r["customer"], r["date"]))
-    s_pre = {"total": len(so_seen), "inspected": pd_done, "missing_count": len(pd_missing),
-             "coverage_pct": round(100.0 * pd_done / len(so_seen), 1) if so_seen else 100.0,
-             "missing": pd_missing, "no_so_count": len(so_blank)}
+    # Pre-dispatch: Wheels India Sales Orders matched to PDI 'so' (PDI is Wheels India only).
+    s_pre = _predispatch(disp, pdi_sos, await _wheels_delivery_kinds())
 
     def cap(s):
         s = dict(s)
