@@ -1581,3 +1581,56 @@ async def pdi_dump(token: str = Query("")):
     await graph.upload_file(tok, f"{ONEDRIVE_BASE}/Quality/pdi_dump.json",
                             json.dumps(jsonable_encoder(out)).encode(), "application/json")
     return JSONResponse({"ok": True, "reports": len(out)})
+
+
+PDI_IMPORT_JSON = f"{ONEDRIVE_BASE}/Quality/PDI_Import.json"
+
+
+@router.get("/pdi-import")
+async def pdi_import(token: str = Query(""), step: str = Query("preview"), skip: int = Query(0),
+                     limit: int = Query(20)):
+    """Backfill Wheels India PDI reports from the QC team's sheet (Quality/PDI_Import.json):
+    one report per dispatch date + SO + inspector, numbered BSCQMS-PRD-009-<DDMMYY>-<NN> after the
+    numbers already used that day. preview -> what would be created; apply -> insert (idempotent via
+    wil_meta.backfill key); sync -> PDF + register CSV + PDI_Log rows for the backfilled reports."""
+    _auth(token)
+    from datetime import date as _d
+    from . import pdi as P
+    await P.ensure_table()
+    tok = await graph.get_token()
+    reps = json.loads(await graph.read_text(tok, PDI_IMPORT_JSON) or "[]")
+    have = {r["k"]: r["report_no"] for r in await db.fetch(
+        "SELECT wil_meta->>'backfill' AS k, report_no FROM pdi_reports WHERE wil_meta->>'backfill' IS NOT NULL")}
+    if step == "sync":
+        nos = sorted(have.values())
+        out = []
+        for rno in nos[skip:skip + limit]:
+            r = await P.od_sync(rno, dedupe=True)
+            out.append({"report_no": rno, "saved": r.get("saved") if isinstance(r, dict) else None,
+                        "failed": r.get("failed") if isinstance(r, dict) else None})
+        return JSONResponse(jsonable_encoder({"ok": True, "total": len(nos), "done": out,
+                                              "remaining": max(0, len(nos) - skip - limit)}))
+    sos = {}
+    for r in await db.fetch("SELECT report_no, report_date, items FROM pdi_reports"):
+        for it in (odsync.as_obj(r["items"], []) or []):
+            sos.setdefault(re.sub(r"\D", "", str(it.get("so") or "")).lstrip("0"), []).append(r["report_no"])
+    clash = [{"key": r["key"], "existing": sos[so]} for r in reps
+             for so in {re.sub(r"\D", "", r["items"][0]["so"]).lstrip("0")} if so in sos and r["key"] not in have]
+    todo = [r for r in reps if r["key"] not in have]
+    if step != "apply":
+        return JSONResponse({"ok": True, "reports": len(reps), "already_imported": len(have), "to_create": len(todo),
+                             "items": sum(len(r["items"]) for r in todo), "so_already_has_pdi": clash[:50]})
+    made = []
+    for r in todo:
+        d = _d.fromisoformat(r["report_date"])
+        prefix = f"BSCQMS-PRD-009-{d.day:02d}{d.month:02d}{str(d.year)[-2:]}-"
+        n = await db.fetchval("SELECT COALESCE(MAX((split_part(report_no,'-',5))::int),0) FROM pdi_reports "
+                              "WHERE report_no LIKE $1", prefix + "%")
+        rno = prefix + f"{int(n or 0) + 1:02d}"
+        await db.execute(
+            "INSERT INTO pdi_reports (report_no,report_date,customer,items,inspected_by,reviewed_by,approved_by,"
+            "created_by,wheels_india,wil_rows,wil_meta) VALUES ($1,$2,$3,$4,$5,'','',$6,FALSE,36,$7)",
+            rno, d, r["customer"], r["items"], r["inspected_by"], "QC backfill (PDI-Actual sheet)",
+            {"backfill": r["key"]})
+        made.append(rno)
+    return JSONResponse({"ok": True, "created": len(made), "first": made[:3], "last": made[-3:]})
