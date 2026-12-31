@@ -22,7 +22,7 @@ from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2026-12-30-v4-collet-fix"
+ANALYSIS_BUILD = "2026-12-31-v5-newfile"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
@@ -421,7 +421,7 @@ async def analysis_version():
 # Objectives workbook (sheet "MONTHLY DATA", objective 8), month cells only.
 # ---------------------------------------------------------------------------
 REJOBJ_DRIVE = "b!Arkg84_l_kKKNfx9k5IVutR9-WKl53JMsihvSye-q8SJOxS8srRcRJ8W-QRDZx7f"
-REJOBJ_ITEM = "01HL5OBXLXS7G6W6LORFHY7NDTB6N7GZA7"   # 02 QUALITY OBJECTIVES.xlsx
+REJOBJ_ITEM = "01HL5OBXLO54C2FT74PJB3LJCF2NY533QF"   # Performance_Monitoring_of_Quality_Objectives_FY2026-27.xlsx
 REJOBJ_SHEET = "MONTHLY DATA"
 DPR_LINES_CSV = "https://raw.githubusercontent.com/BSC23609/bsc-stock-data/main/dpr_lines.csv"
 _MON3 = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
