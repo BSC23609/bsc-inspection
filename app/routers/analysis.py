@@ -22,7 +22,7 @@ from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2026-12-31-v7-lotsize"
+ANALYSIS_BUILD = "2026-12-31-v8-allmonths"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
@@ -533,9 +533,10 @@ async def rejection_objective(token: str = Query(default=""),
     months = []
     for mm in range(1, 13):
         rj, pc = int(rej.get(mm, 0)), int(lot.get(mm, 0))
-        pct = (rj / pc) if pc else None
+        # every month shows a figure: 0% when there are no rejections (NIL), even if no lots
+        pct = (rj / pc) if pc else 0.0
         months.append({"month": mm, "rejected": rj, "lot_size": pc,
-                       "pct": round(pct * 100, 2) if pct is not None else None})
+                       "pct": round(pct * 100, 2)})
 
     if write == 9:        # debug: show what Graph returns + how detection maps it
         gtok = await graph.get_token()
