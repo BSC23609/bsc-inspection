@@ -1674,6 +1674,32 @@ async def pdi_sofix(token: str = Query(""), step: str = Query("preview")):
     return JSONResponse(jsonable_encoder({"ok": True, "step": step, "items": out}))
 
 
+async def _audit_children(tok, path):
+    """list_children with retries and paging, so a throttled call never drops a folder."""
+    import asyncio, httpx
+    from urllib.parse import quote
+    url = (f"{graph._GRAPH}/users/{graph.USER_ID}/drive/root:/{quote(path)}:/children"
+           f"?$select=id,name,folder,file,size,lastModifiedDateTime&$top=999")
+    out = []
+    while url:
+        for k in range(6):
+            async with httpx.AsyncClient(timeout=40) as c:
+                r = await c.get(url, headers={"Authorization": f"Bearer {tok}"})
+            if r.status_code == 200:
+                break
+            if r.status_code == 404:
+                return out
+            await asyncio.sleep(2 + 3 * k)
+        else:
+            raise HTTPException(503, f"list failed for {path}: {r.status_code}")
+        j = r.json()
+        out += [{"id": it.get("id"), "name": it.get("name"), "is_folder": ("folder" in it),
+                 "size": it.get("size") or 0, "modified": it.get("lastModifiedDateTime") or ""}
+                for it in (j.get("value") or [])]
+        url = j.get("@odata.nextLink")
+    return out
+
+
 AUDIT_ROOTS = {"inward": "Inward/PDF", "ctl": "Quality/PDF", "shearing": "Shearing/PDF", "pdi": "Pre-Delivery/PDF"}
 
 
@@ -1694,7 +1720,7 @@ async def audit_pdfs(token: str = Query(""), stream: str = Query("inward"), step
         files, stack = [], [f"{ONEDRIVE_BASE}/{AUDIT_ROOTS[stream]}"]
         while stack:
             p = stack.pop()
-            for ch in await graph.list_children(tok, p):
+            for ch in await _audit_children(tok, p):
                 if ch["is_folder"]:
                     stack.append(f"{p}/{ch['name']}")
                 elif ch["name"].lower().endswith(".pdf"):
