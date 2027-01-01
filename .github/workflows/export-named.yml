@@ -1,0 +1,18 @@
+name: Export maintenance log under a name (one-off)
+on:
+  workflow_dispatch:
+    inputs:
+      name: { description: target filename, default: "Maintenance_Log_Machine_History_Card_CORRECTED" }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: export
+        run: |
+          N=$(python3 -c "import urllib.parse,os;print(urllib.parse.quote(os.environ['N']))")
+          curl -fsS --max-time 120 \
+            "https://qms.bharatsteels.in/maint/admin/export-onedrive?token=BSC%40123&name=$N" \
+            -o out.json -w "HTTP %{http_code}\n" || true
+          cat out.json
+        env:
+          N: ${{ github.event.inputs.name }}
