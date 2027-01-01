@@ -66,6 +66,24 @@ async def dispatch() -> list[dict]:
     return await _csv("insp_dispatch.csv")
 
 
+async def returns() -> list[dict]:
+    """Purchase Goods Returns against GRPOs (insp_returns.csv). Optional feed — absent
+    until the SAP box pushes it, in which case this is an empty list (no-op)."""
+    return await _csv("insp_returns.csv")
+
+
+async def returned_keys() -> set:
+    """Normalised CoilNo / SapBatch keys of coils returned to the supplier, so the Coil
+    Inward 'not inspected' list can drop them."""
+    keys = set()
+    for r in await returns():
+        for f in ("CoilNo", "SapBatch"):
+            v = norm(r.get(f))
+            if v:
+                keys.add(v)
+    return keys
+
+
 # ----- matching helpers -------------------------------------------------------
 
 def norm(s) -> str:

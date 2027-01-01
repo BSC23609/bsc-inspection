@@ -247,6 +247,10 @@ async def _weekly_incomplete_inspection(days: int) -> dict:
     prod = [r for r in await idata.production() if _in_range(r.get("ProdDate"), s1, s2)]
     disp = [r for r in await idata.dispatch() if _in_range(r.get("DispatchDate"), s1, s2)]
     inward = [r for r in inward_all if idata.is_coil_desc(r.get("Descr", ""))]
+    _ret = await idata.returned_keys()
+    if _ret:
+        inward = [r for r in inward
+                  if idata.norm(r.get("CoilNo")) not in _ret and idata.norm(r.get("SapBatch")) not in _ret]
     for r in inward:
         dd = idata.parse_dims(r.get("Descr", "")); r["thk"], r["wid"] = dd["thk"], dd["wid"]
     _clen = idata.best_cut_lengths(prod)
@@ -349,6 +353,11 @@ async def coverage(request: Request,
     # if it's absent (older feed) nothing is dropped.
     inward = [r for r in inward_all if idata.is_coil_desc(r.get("Descr", ""))]
     plates_dropped = len(inward_all) - len(inward)
+    # drop coils returned to the supplier (Goods Return in SAP) — no-op until the returns feed exists
+    _ret = await idata.returned_keys()
+    if _ret:
+        inward = [r for r in inward
+                  if idata.norm(r.get("CoilNo")) not in _ret and idata.norm(r.get("SapBatch")) not in _ret]
 
     # parse thickness/width/length from the item descriptions for the drill-down tables
     for r in inward:
