@@ -7927,7 +7927,8 @@ async def _prod_intervals():
 
 
 @router.get("/admin/export-onedrive")
-async def export_onedrive(token: str = Query(default=""), emp: dict = Depends(current_employee)):
+async def export_onedrive(token: str = Query(default=""), name: str = Query(default=""),
+                          emp: dict = Depends(current_employee)):
     """Generate the Maintenance Log / Machine History Card workbook from the app's
     recorded data (maint_logs + maint_breakdowns) and save it to OneDrive. Admin or
     ?token=AGENT_TOKEN. Run once a day by the GitHub Actions export job."""
@@ -7942,7 +7943,10 @@ async def export_onedrive(token: str = Query(default=""), emp: dict = Depends(cu
     emps = await db.fetch("SELECT id, name, emp_no FROM employees")
     prod = await _prod_intervals()
     content = maint_export.build(logs, bds, assets, emps, holidays=HOLIDAYS, prod=prod)
-    path = f"{ONEDRIVE_BASE}/Maintenance/Maintenance_Log_Machine_History_Card.xlsx"
+    _fname = (name.strip() or "Maintenance_Log_Machine_History_Card.xlsx")
+    if not _fname.lower().endswith(".xlsx"):
+        _fname += ".xlsx"
+    path = f"{ONEDRIVE_BASE}/Maintenance/{_fname}"
     try:
         gtoken = await graph.get_token()
         await graph.upload_file(
