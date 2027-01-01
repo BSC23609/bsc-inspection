@@ -2936,16 +2936,26 @@ _MACHINE_SERIAL = {
 }
 
 
+def _master_code(code: str, name: str = "") -> str:
+    """Effective Master-List code. The Transformer 800 KVA was historically filed under
+    M-C-020 (shared with the Semi-Gantry Crane); in the master list it is M-C-022."""
+    sc = _safe_code(code)
+    nm = (name or "").lower()
+    if sc == "M-C-020" and ("transformer" in nm or "800" in nm):
+        return "M-C-022"
+    return sc
+
+
 def _machine_serial(code: str, name: str = ""):
     """The machine's Master List SL.NO, or None if it isn't in the master list."""
-    return _MACHINE_SERIAL.get(_safe_code(code))
+    return _MACHINE_SERIAL.get(_master_code(code, name))
 
 
 def _machine_folder(code: str, name: str) -> str:
-    """One folder per machine, prefixed with its Annual PM serial number so OneDrive
-    follows the schedule order, e.g. '09 M-C-005 TMT BENDING M-C 8 MM TO 32 MM'. A
-    machine not in the schedule keeps an un-prefixed name (unchanged behaviour)."""
-    seg = f"{_safe_code(code)} {name or ''}".strip()
+    """One folder per machine, prefixed with its Master List SL.NO so OneDrive follows
+    the master-list order, e.g. '13 M-C-005 TMT BENDING M-C 8 MM TO 32 MM'. A machine not
+    in the master list keeps an un-prefixed name (unchanged behaviour)."""
+    seg = f"{_master_code(code, name)} {name or ''}".strip()
     seg = re.sub(r'[\\/:*?"<>|]+', "-", seg)
     seg = re.sub(r"\s+", " ", seg).strip()
     sl = _machine_serial(code, name)
@@ -2972,7 +2982,11 @@ async def reorder_report_folders(token: str = Query(default=""), apply: int = Qu
         m = code_re.search(core.upper())
         if not m:
             return core
-        sl = _machine_serial(m.group(1))
+        found = m.group(0)
+        eff = _master_code(found, core)                      # Transformer M-C-020 -> M-C-022
+        if eff != _safe_code(found):
+            core = re.sub(re.escape(found), eff, core, count=1, flags=re.I)
+        sl = _MACHINE_SERIAL.get(eff)
         return f"{sl:02d} {core}" if sl else core
 
     names = {c["name"] for c in kids}
