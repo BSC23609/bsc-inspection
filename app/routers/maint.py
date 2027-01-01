@@ -97,7 +97,7 @@ _ensured = False
 # Bump this string whenever the ensure_tables() DDL changes, so one request after a
 # deploy re-applies the schema and every later request skips it (big per-request speedup).
 SCHEMA_VER = "2026-12-26a"   # bump when adding/altering a table so ensure_tables re-runs the DDL
-MAINT_BUILD = "2026-12-31-v76-corrected-timing-sheets"   # bump on each deploy to confirm Vercel updated
+MAINT_BUILD = "2027-01-01-v77-masterlist-folder-order"   # bump on each deploy to confirm Vercel updated
 ASSIGN_SEED_KEY = "assign_seed_v1"   # one-time load of per-checkpoint user assignments
 NEW_MACHINES_SEED_KEY = "new_machines_seed_v1"   # one-time load of the 5 SHED-B machines (015,017,018,019,020)
 FULL_RESEED_KEY = "full_reseed_from_xlsx_v1"   # one-time: rebuild ALL machines from the Oct-2026 checklist workbook
@@ -2923,26 +2923,22 @@ def _safe_code(code: str) -> str:
     return (re.sub(r'[\\/:*?"<>|]+', "-", (code or "ASSET")).strip() or "ASSET")
 
 
-# Annual PM serial order (BSCQMS-PRD-005): each machine folder is prefixed with its
-# 2-digit schedule serial so OneDrive lists them 1..26 exactly like the schedule.
-# M-C-020 is two machines — 17 Transformer 800 KVA, 26 Semi-Gantry Crane — resolved by
-# name. Machines not in the schedule keep an un-prefixed folder name.
+# Master List of Equipments order (BSCQMS-MST-PRD-001, Rev 01): each machine folder is
+# prefixed with its 2-digit SL.NO so OneDrive lists the Reports folders 1..27 exactly
+# like the master list. Machines not in the master list keep an un-prefixed folder name.
 _MACHINE_SERIAL = {
-    "M-C-001": 1, "M-C-002": 2, "EOT-002": 3, "EOT-001": 4, "M-C-003": 5,
-    "EOT-004": 6, "EOT-006": 7, "EOT-005": 8, "M-C-005": 9, "M-C-007": 10,
-    "M-C-006": 11, "M-C-008": 12, "DG-001": 13, "DG-002": 14, "M-C-010": 15,
-    "M-C-011": 16, "EOT-007": 18, "EOT-008": 19, "EOT-003": 20, "EOT-009": 21,
-    "M-C-015": 22, "M-C-017": 23, "M-C-018": 24, "M-C-019": 25,
+    "M-C-001": 1, "M-C-002": 2, "M-C-003": 3, "M-C-004": 4, "M-C-019": 5,
+    "EOT-001": 6, "EOT-002": 7, "M-C-015": 8, "M-C-017": 9, "M-C-020": 10,
+    "EOT-004": 11, "EOT-006": 12, "M-C-005": 13, "M-C-006": 14, "M-C-007": 15,
+    "M-C-008": 16, "EOT-005": 17, "EOT-007": 18, "EOT-008": 19, "EOT-009": 20,
+    "EOT-003": 21, "M-C-010": 22, "M-C-011": 23, "M-C-022": 24, "M-C-009": 25,
+    "DG-002": 26, "DG-001": 27,
 }
 
 
-def _machine_serial(code: str, name: str):
-    """The machine's Annual PM serial number, or None if it isn't in the schedule."""
-    sc = _safe_code(code)
-    if sc == "M-C-020":          # two machines share this code
-        nm = (name or "").lower()
-        return 17 if ("transformer" in nm or "800" in nm) else 26
-    return _MACHINE_SERIAL.get(sc)
+def _machine_serial(code: str, name: str = ""):
+    """The machine's Master List SL.NO, or None if it isn't in the master list."""
+    return _MACHINE_SERIAL.get(_safe_code(code))
 
 
 def _machine_folder(code: str, name: str) -> str:
@@ -2956,6 +2952,68 @@ def _machine_folder(code: str, name: str) -> str:
     if sl:
         seg = f"{sl:02d} {seg}"
     return seg[:120] or _safe_code(code)
+
+
+@router.get("/admin/reorder-report-folders")
+async def reorder_report_folders(token: str = Query(default=""), apply: int = Query(default=0)):
+    """Re-prefix Maintenance/Reports/<machine> folders to the Master List of Equipments order
+    (SL.NO). Keeps each folder's '<code> <name>' text; only the leading order number changes.
+    Renames in place; if a target name already exists it merges the old folder's files into it
+    and removes the empty duplicate. Admin token only. apply=0 = dry run (shows the plan)."""
+    if not (AGENT_TOKEN and token == AGENT_TOKEN):
+        raise HTTPException(403, "Admins only")
+    tok = await graph.get_token()
+    base = f"{ONEDRIVE_BASE}/Maintenance/Reports"
+    kids = [c for c in await graph.list_children(tok, base) if c.get("is_folder")]
+    code_re = re.compile(r'(M-?C-\d+|EOT-\d+|DG-\d+)', re.I)
+
+    def target_of(nm):
+        core = re.sub(r'^\s*\d{1,3}\s+', "", nm).strip()     # drop any existing NN prefix
+        m = code_re.search(core.upper())
+        if not m:
+            return core
+        sl = _machine_serial(m.group(1))
+        return f"{sl:02d} {core}" if sl else core
+
+    names = {c["name"] for c in kids}
+    byname = {c["name"]: c for c in kids}
+    plan = []
+    for c in kids:
+        nm = c["name"]; tgt = target_of(nm)
+        if tgt == nm:
+            plan.append((nm, tgt, "ok"))
+        else:
+            plan.append((nm, tgt, "merge" if tgt in names else "rename"))
+
+    if not apply:
+        return _json({"base": base, "count": len(kids),
+                      "plan": [{"from": a, "to": b, "action": c} for a, b, c in plan]})
+
+    done = []
+    for nm, tgt, action in plan:
+        if action == "ok":
+            continue
+        try:
+            if action == "rename":
+                ok = await graph.rename_item(tok, byname[nm]["id"], tgt)
+                done.append({"from": nm, "to": tgt, "result": "renamed" if ok else "FAIL"})
+            else:  # merge into existing target, then delete the empty duplicate
+                old = byname[nm]
+                tgt_id = await graph.get_item_id(tok, f"{base}/{tgt}")
+                moved = 0
+                for sub in await graph.list_children_by_id(tok, old["id"]):
+                    if not sub.get("is_folder"):
+                        await graph.move_item(tok, sub["id"], tgt_id); moved += 1; continue
+                    await graph.create_folder(tok, f"{base}/{tgt}", sub["name"])
+                    tsub = await graph.get_item_id(tok, f"{base}/{tgt}/{sub['name']}")
+                    for f in await graph.list_children_by_id(tok, sub["id"]):
+                        await graph.move_item(tok, f["id"], tsub); moved += 1
+                    await graph.delete_item(tok, sub["id"])
+                await graph.delete_item(tok, old["id"])
+                done.append({"from": nm, "to": tgt, "result": f"merged {moved} files"})
+        except Exception as e:
+            done.append({"from": nm, "to": tgt, "result": f"ERROR {str(e)[:120]}"})
+    return _json({"base": base, "applied": done})
 
 
 _WO_ABSENT_READY = False
