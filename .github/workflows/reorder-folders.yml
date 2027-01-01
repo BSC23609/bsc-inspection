@@ -1,0 +1,14 @@
+name: Reorder report folders (one-off)
+on:
+  workflow_dispatch:
+    inputs:
+      apply: { description: "0=dry run, 1=apply", default: "0" }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -fsS --max-time 180 \
+            "https://qms.bharatsteels.in/maint/admin/reorder-report-folders?token=BSC%40123&apply=${{ github.event.inputs.apply }}" \
+            -o out.json -w "HTTP %{http_code}\n" || true
+          cat out.json
