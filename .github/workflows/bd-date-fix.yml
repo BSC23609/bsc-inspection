@@ -1,0 +1,43 @@
+name: Fix breakdown date (one-off)
+
+# Dry run (audit only):   gh workflow run bd-date-fix.yml
+# Apply a retime:         gh workflow run bd-date-fix.yml -f rid=<id> -f raised=<ISO IST> -f closed=<ISO IST>
+on:
+  workflow_dispatch:
+    inputs:
+      code:   { description: asset code, default: "M/C-001" }
+      rid:    { description: breakdown id to retime (blank = audit only), default: "" }
+      raised: { description: new raised (IST, e.g. 2026-12-15T14:20), default: "" }
+      closed: { description: new closed (IST, e.g. 2026-12-16T13:20), default: "" }
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: audit / retime
+        run: |
+          set -e
+          BASE="https://qms.bharatsteels.in/maint/breakdown"
+          T="BSC%40123"
+          CODE=$(python3 -c "import urllib.parse,os;print(urllib.parse.quote(os.environ['C']))" )
+          echo "==== AUDIT ${{ github.event.inputs.code }} ===="
+          curl -fsS "$BASE/audit?token=$T&code=$CODE" -o audit.json -w "HTTP %{http_code}\n"
+          python3 - <<'PY'
+          import json
+          d=json.load(open('audit.json'))
+          for b in d.get('breakdowns',[]):
+              r=str(b.get('raised_at') or '')
+              if r.startswith('2027') or r.startswith('2026-12-15') or r.startswith('2027-12-15'):
+                  print(b['id'], '| raised=',b.get('raised_at'),'| closed=',b.get('closed_at'),
+                        '| wo=',b.get('wo_type'),'| status=',b.get('status_stored'))
+          print('total breakdowns:', d.get('count'))
+          PY
+          RID="${{ github.event.inputs.rid }}"
+          if [ -n "$RID" ]; then
+            echo "==== RETIME id=$RID ===="
+            curl -fsS "$BASE/retime?token=$T&id=$RID&raised=${{ github.event.inputs.raised }}&closed=${{ github.event.inputs.closed }}" \
+              -o retime.json -w "HTTP %{http_code}\n"
+            cat retime.json
+          fi
+        env:
+          C: ${{ github.event.inputs.code }}
