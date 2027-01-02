@@ -71,8 +71,8 @@ table.ia tr:nth-child(even) td{background:#f7f9fc}
 
 <div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('gauge',17) }}</span>Per-stage summary</div>
 <div class="panel-body"><div class="ia-cv"><canvas id="ch_kpi"></canvas></div><div class="ia-wrap"><table class="ia">
-  <thead><tr><th>Stage</th><th class="num">Records</th><th class="num">Sheets / Coils</th><th class="num">Rejection / Damage %</th><th class="num">OOT %</th><th class="num">Rework %</th><th class="num">First-pass %</th></tr></thead>
-  <tbody id="kpi_rows"><tr><td colspan="7" style="padding:16px;color:var(--muted)">Loading…</td></tr></tbody>
+  <thead><tr><th>Stage</th><th class="num">Rejection / Damage %</th><th class="num">OOT %</th><th class="num">Rework %</th><th class="num">First-pass %</th></tr></thead>
+  <tbody id="kpi_rows"><tr><td colspan="5" style="padding:16px;color:var(--muted)">Loading…</td></tr></tbody>
 </table></div></div></div>
 
 <div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('cube',17) }}</span>Supplier (make) scorecard</div>
@@ -179,22 +179,20 @@ async function load(){
   var qs='from='+encodeURIComponent(v('f_from'))+'&to='+encodeURIComponent(v('f_to'))
     +'&make='+encodeURIComponent(v('f_make'))+'&grade='+encodeURIComponent(v('f_grade'))
     +'&customer='+encodeURIComponent(v('f_cust'));
-  document.getElementById('kpi_rows').innerHTML='<tr><td colspan="7" style="padding:16px;color:var(--muted)">Loading…</td></tr>';
+  document.getElementById('kpi_rows').innerHTML='<tr><td colspan="5" style="padding:16px;color:var(--muted)">Loading…</td></tr>';
   try{var r=await fetch('/analysis/inspection/data?'+qs,{cache:'no-store'});
     if(r.status===401){location.href='/login';return;}
-    if(r.status===403){document.getElementById('kpi_rows').innerHTML='<tr><td colspan="7" style="padding:16px;color:#c23438">Admins only.</td></tr>';return;}
+    if(r.status===403){document.getElementById('kpi_rows').innerHTML='<tr><td colspan="5" style="padding:16px;color:#c23438">Admins only.</td></tr>';return;}
     var d=await r.json();}
-  catch(e){document.getElementById('kpi_rows').innerHTML='<tr><td colspan="7" style="padding:16px;color:#c23438">Could not load.</td></tr>';return;}
+  catch(e){document.getElementById('kpi_rows').innerHTML='<tr><td colspan="5" style="padding:16px;color:#c23438">Could not load.</td></tr>';return;}
   var c=d.counts||{};
   document.getElementById('ia_meta').textContent=d.from+' to '+d.to+'  ·  Inward '+(c.inward||0)+' · CTL '+(c.ctl||0)+' · Shearing '+(c.shearing||0)+' · PDI '+(c.pdi||0);
   // KPIs
   document.getElementById('kpi_rows').innerHTML=(d.kpis||[]).map(function(k){
     return '<tr><td><span class="stg '+stgClass(k.stage)+'">'+esc(k.stage)+'</span></td>'
-      +'<td class="num">'+(k.records||0)+'</td>'
-      +'<td class="num">'+(k.units||0)+' <span style="color:var(--muted);font-size:10px">'+esc(k.units_label||'')+'</span></td>'
       +'<td class="num"><b>'+(k.reject_pct||0)+'%</b> <span style="color:var(--muted);font-size:10px">'+esc(k.reject_label||'')+'</span></td>'
       +pctCell(k.oot_pct)+pctCell(k.rework_pct)+pctCell(k.first_pass_pct==null?null:k.first_pass_pct)+'</tr>';
-  }).join('')||'<tr><td colspan="7" style="padding:16px;color:var(--muted)">No data in range.</td></tr>';
+  }).join('')||'<tr><td colspan="5" style="padding:16px;color:var(--muted)">No data in range.</td></tr>';
   // suppliers
   document.getElementById('sup_rows').innerHTML=(d.suppliers||[]).map(function(s){
     return '<tr><td><b>'+esc(s.make)+'</b></td><td class="num">'+(s.coils||0)+'</td>'
