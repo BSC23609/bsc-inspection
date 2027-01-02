@@ -348,6 +348,9 @@ async def inspection_data(
 
     return _json({"ok": True, "build": ANALYSIS_BUILD,
                   "from": d_from.isoformat(), "to": d_to.isoformat(),
+                  # reported Quality Objective 8 figures (not affected by the page filters)
+                  "final_rejection": [{"year": yy, "months": [REJOBJ_FINAL[yy].get(mm) for mm in range(1, 13)]}
+                                      for yy in sorted(REJOBJ_FINAL, reverse=True)],
                   "kpis": kpis, "suppliers": suppliers, "pareto": pareto, "trend": trend,
                   "counts": {"inward": len(inward), "ctl": len(ctl),
                              "shearing": len(shr), "pdi": len(pdi)}})

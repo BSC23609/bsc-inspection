@@ -64,6 +64,11 @@ table.ia tr:nth-child(even) td{background:#f7f9fc}
 .wi-open{font-size:12px;color:#1f6fb0;text-decoration:none;font-weight:600}
 .wi-img{max-width:100%;border:1px solid var(--line);border-radius:10px;display:block}
 </style>
+<div class="panel" id="fr_panel" style="margin-top:16px;display:none"><div class="panel-head"><span class="hi">{{ icon('gauge',17) }}</span><span id="fr_title">Final inspection rejection %</span></div>
+<div class="panel-body"><div class="ia-sub">Reported Quality Objective figures (target: NIL). The filters above do not change them.</div><div class="ia-cv"><canvas id="ch_fr"></canvas></div><div class="ia-wrap"><table class="ia">
+  <thead><tr id="fr_head"></tr></thead><tbody><tr id="fr_row"></tr></tbody>
+</table></div></div></div>
+
 <div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('gauge',17) }}</span>Per-stage summary</div>
 <div class="panel-body"><div class="ia-cv"><canvas id="ch_kpi"></canvas></div><div class="ia-wrap"><table class="ia">
   <thead><tr><th>Stage</th><th class="num">Records</th><th class="num">Sheets / Coils</th><th class="num">Rejection / Damage %</th><th class="num">OOT %</th><th class="num">Rework %</th><th class="num">First-pass %</th></tr></thead>
@@ -148,6 +153,21 @@ function drawCharts(d){
     options:{plugins:{legend:{position:'bottom'},title:{display:true,text:'Defect % trend by month'}},
       scales:{y:{beginAtZero:true,ticks:{callback:pctAxis}}},responsive:true,maintainAspectRatio:false}});
 }
+function drawFinalRej(d){
+  var f=(d.final_rejection||[])[0];if(!f)return;
+  var M=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  var p=function(x){return x==null?'—':(x?x.toFixed(2)+'%':'0%');};
+  document.getElementById('fr_panel').style.display='';
+  document.getElementById('fr_title').textContent='Final inspection rejection % — '+f.year;
+  document.getElementById('fr_head').innerHTML=M.map(function(m){return '<th class="num">'+m+'</th>';}).join('');
+  document.getElementById('fr_row').innerHTML=f.months.map(function(x){return '<td class="num"><b>'+p(x)+'</b></td>';}).join('');
+  if(typeof Chart==='undefined')return;
+  kill('ch_fr');CH.ch_fr=new Chart(document.getElementById('ch_fr'),{type:'bar',
+    data:{labels:M,datasets:[{label:'Rejection %',data:f.months,backgroundColor:'#1f3b5b',borderRadius:4}]},
+    options:{plugins:{legend:{display:false},title:{display:true,text:'Rejection at final inspection by month'},
+        tooltip:{callbacks:{label:function(c){return p(c.raw);}}}},
+      scales:{y:{beginAtZero:true,ticks:{callback:pctAxis}}},responsive:true,maintainAspectRatio:false}});
+}
 function v(id){var e=document.getElementById(id);return e?e.value:'';}
 function stgClass(s){return s==='Inward'?'inw':(s==='CTL'?'ctl':(s==='Shearing'?'shr':'pdi'));}
 function pctCell(x){if(x==null)return '<td class="num" style="color:var(--muted)">—</td>';
@@ -195,6 +215,7 @@ async function load(){
     return '<tr><td>'+esc(t.month)+'</td><td><span class="stg '+stgClass(t.stage)+'">'+esc(t.stage)+'</span></td>'
       +'<td class="num">'+t.records+'</td><td class="num">'+t.bad+'</td>'+pctCell(t.bad_pct)+'</tr>';
   }).join('')||'<tr><td colspan="5" style="padding:16px;color:var(--muted)">No data.</td></tr>';
+  try{drawFinalRej(d);}catch(e){}
   try{drawCharts(d);}catch(e){}
 }
 async function batchGo(){
