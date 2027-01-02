@@ -97,7 +97,7 @@ _ensured = False
 # Bump this string whenever the ensure_tables() DDL changes, so one request after a
 # deploy re-applies the schema and every later request skips it (big per-request speedup).
 SCHEMA_VER = "2026-12-26a"   # bump when adding/altering a table so ensure_tables re-runs the DDL
-MAINT_BUILD = "2027-01-01-v77-masterlist-folder-order"   # bump on each deploy to confirm Vercel updated
+MAINT_BUILD = "2027-01-02-v78-no-file-inactive-machine"   # bump on each deploy to confirm Vercel updated
 ASSIGN_SEED_KEY = "assign_seed_v1"   # one-time load of per-checkpoint user assignments
 NEW_MACHINES_SEED_KEY = "new_machines_seed_v1"   # one-time load of the 5 SHED-B machines (015,017,018,019,020)
 FULL_RESEED_KEY = "full_reseed_from_xlsx_v1"   # one-time: rebuild ALL machines from the Oct-2026 checklist workbook
@@ -3164,6 +3164,21 @@ async def _file_pm_report(asset_code, asset_name, checklist, doc_no, done_by,
     person submits instead of showing only the last submitter. Never raises."""
     try:
         from .. import maint_pdf
+        # Single choke point: never file a PM report for a machine with no physical unit
+        # (DISABLED_CODES) or one deactivated in QMS (maint_assets.active=false). This
+        # holds regardless of which caller (submit, backfill, mark-done, reconcile) triggers it.
+        _ac = (asset_code or "").strip().upper().replace("/", "-")
+        if _ac in {c.upper().replace("/", "-") for c in DISABLED_CODES}:
+            print("[maint] PM report skipped (disabled code):", asset_code)
+            return None
+        try:
+            _act = await db.fetchval(
+                "SELECT active FROM maint_assets WHERE lower(code)=lower($1)", asset_code)
+            if _act is False:
+                print("[maint] PM report skipped (inactive asset):", asset_code)
+                return None
+        except Exception:
+            pass
         now = datetime.now(IST)
         when = when or now          # the completion moment (backfill passes the log's date)
         wdate = when.astimezone(IST).date() if isinstance(when, datetime) else None
