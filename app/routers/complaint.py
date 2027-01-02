@@ -756,6 +756,133 @@ async def qc_advance(body: AdvanceIn, emp: dict = Depends(require_employee)):
     return {"ok": True, "status": new_status, "onedrive": od}
 
 
+# ---- one-off register corrections requested by the QMS team on 02-Jan-2027 ----
+_FIX_VENDOR = [f"BSC-QC-2026-{n:03d}" for n in range(1, 7)]      # BSC's own claims on SAIL
+_FIX_NEW = "CMP-2026-006"                                        # CMP-2026-005 is a SAIL claim
+# rows of the previous app: they exist only in Complaints_Log.xlsx, not in the database
+_FIX_OLD = {
+    "BSC-QC-001-2026": "TEST ENTRY - not a real complaint. Closed on 02-Jan-2027.",
+    "BSC-QC-002-2026": "TEST ENTRY - not a real complaint. Closed on 02-Jan-2027.",
+    "BSC-QC-003-2026": "TEST ENTRY - not a real complaint. Closed on 02-Jan-2027.",
+    "BSC-QC-009-2026": "Closed on 02-Jan-2027.",
+}
+
+
+async def _refresh_csv_lines(token, cnos: list) -> int:
+    """Rewrite the register-CSV lines of these complaints from the database (_append_csv only
+    ever adds a line, so a corrected Source / Status never reached the CSV)."""
+    import csv as _csv
+    import io as _io
+    text = await graph.read_text(token, CSV_PATH)
+    if not text:
+        return 0
+    rows = list(_csv.reader(_io.StringIO(text)))
+    col = {h.strip(): i for i, h in enumerate(rows[0])}
+    n = 0
+    for r in rows[1:]:
+        if r and r[0] in cnos:
+            d = await db.fetchrow(
+                "SELECT source, status FROM quality_complaints WHERE complaint_no=$1", r[0])
+            if d:
+                new = (d["source"] or "", d["status"] or "")
+                if (r[col["Source"]], r[col["Status"]]) != new:
+                    r[col["Source"]], r[col["Status"]] = new
+                    n += 1
+    if n:
+        buf = _io.StringIO()
+        _csv.writer(buf, lineterminator="\n").writerows(rows)
+        await graph.upload_file(token, CSV_PATH, buf.getvalue().encode("utf-8"), "text/csv")
+    return n
+
+
+@router.get("/admin/register-fix-2026")
+async def qc_register_fix(apply: int = Query(0), sync: str = Query(""),
+                          emp: dict = Depends(require_employee)):
+    """Signed-in admin only. Preview unless apply=1; safe to re-run; sends no e-mail.
+    sync=<complaint no> refreshes that complaint's PDF / Excel row / CSV line."""
+    await ensure_table()
+    if not emp.get("is_admin"):
+        raise HTTPException(403, "Admins only")
+    allowed = _FIX_VENDOR + [_FIX_NEW]
+    if sync:
+        if sync not in allowed:
+            raise HTTPException(400, "not part of this correction")
+        od = await od_sync(sync)
+        n = await _refresh_csv_lines(await graph.get_token(), [sync])
+        return {"ok": True, "synced": sync, "onedrive": od, "csv_lines": n}
+    by, now = _emp_name(emp), datetime.now(IST)
+    stamp = now.strftime("%d-%b-%Y %H:%M")
+    out = {"apply": bool(apply), "source_to_vendor": [], "added": None, "excel_log": []}
+    for cno in _FIX_VENDOR:
+        r = await db.fetchrow("SELECT source, mill, status, stage_log FROM quality_complaints "
+                              "WHERE complaint_no=$1", cno)
+        if not r or (r["mill"] or "").strip().upper() != "SAIL" or r["source"] == "Vendor":
+            out["source_to_vendor"].append({"no": cno, "skipped": r["source"] if r else "not found"})
+            continue
+        if apply:
+            log = odsync.as_obj(r["stage_log"], []) or []
+            log.append({"at": stamp, "by": by, "action": "correct_source", "from": r["status"],
+                        "to": r["status"], "note": "Source corrected from Customer to Vendor "
+                                                   "(BSC's claim on SAIL)"})
+            await db.execute("UPDATE quality_complaints SET source='Vendor', stage_log=$1, "
+                             "updated_at=now() WHERE complaint_no=$2", json.dumps(log), cno)
+        out["source_to_vendor"].append({"no": cno, "from": r["source"], "to": "Vendor"})
+    if await db.fetchval("SELECT 1 FROM quality_complaints WHERE complaint_no=$1", _FIX_NEW):
+        out["added"] = {"no": _FIX_NEW, "skipped": "already present"}
+    else:
+        rec = {
+            "source": "Customer", "filed_by": "Wheels India", "qc_date": date(2026, 12, 18),
+            "customer_name": "WHEELS INDIA", "dimensions": "12.1 x 195 x 1834 (WIR006) - job work",
+            "quantity": "50 nos", "status": "Closed", "decision": "Close Internally",
+            "handler": "HEMAKUMAR",
+            "defect_description": "Strip length oversize on 12.1 x 195 x 1834 mm (WIR006): "
+                                  "specification max 1837 mm, observed 1841/1842 mm.",
+            "resolution": "As per 8D report BSC-8D-2026-005: 100% length inspection of available "
+                          "stock, oversize pieces segregated, shearing setting corrected, operator "
+                          "and inspector training given. Customer accepted on 29-12-2026; closed on "
+                          "30-12-2026. Entered in the register on 02-01-2027.",
+            "payload": json.dumps({"assets": {}, "eightd": "BSC-8D-2026-005"}),
+            "stage_log": json.dumps([{"at": stamp, "by": by, "action": "late_entry", "from": "",
+                                      "to": "Closed", "note": "Entered late in the register. "
+                                      "Details as per 8D report BSC-8D-2026-005."}]),
+            "created_by": by,
+            # the Excel log takes its Resolved Date from updated_at: closing date as per the 8D.
+            # created_at is left to default (the real entry time).
+            "updated_at": datetime(2026, 12, 30, 12, 0, tzinfo=IST),
+        }
+        if apply:
+            ks = list(rec)
+            await db.execute(
+                f"INSERT INTO quality_complaints (complaint_no,{','.join(ks)}) VALUES ($1,"
+                + ",".join(f"${i + 2}" for i in range(len(ks))) + ") ON CONFLICT (complaint_no) DO NOTHING",
+                _FIX_NEW, *[rec[k] for k in ks])
+        out["added"] = {"no": _FIX_NEW, "date": "2026-12-18", "defect": rec["defect_description"],
+                        "quantity": rec["quantity"], "status": rec["status"],
+                        "resolution": rec["resolution"]}
+    token = await graph.get_token()
+    item_id = await graph.require_item_id(token, LOG_XLSX)
+    cols = [str(c).strip() for c in await graph.table_columns(token, item_id, LOG_TABLE)]
+    ids = [str(v).strip() for v in await graph.column_values(token, item_id, LOG_TABLE, 0)]
+    for cno, note in _FIX_OLD.items():
+        if cno not in ids:
+            out["excel_log"].append({"no": cno, "skipped": "not found"})
+            continue
+        i = ids.index(cno)
+        cur = await graph.get_table_row(token, item_id, LOG_TABLE, i)
+        was = cur[cols.index("Status")]
+        if was == "Closed":
+            out["excel_log"].append({"no": cno, "skipped": "already closed"})
+            continue
+        if apply:
+            cur[cols.index("Status")] = "Closed"
+            cur[cols.index("Resolution")] = note
+            cur[cols.index("Resolved Date")] = "2027-01-02"
+            await graph.update_table_row(token, item_id, LOG_TABLE, i, cur)
+        out["excel_log"].append({"no": cno, "customer": cur[cols.index("Customer Name")],
+                                 "from": was, "to": "Closed", "note": note})
+    return JSONResponse(jsonable_encoder(out), headers={"Cache-Control": "no-store"})
+
+
 class DelIn(BaseModel):
     complaint_no: str
 
