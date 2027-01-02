@@ -811,6 +811,31 @@ def _readme(ws):
         ws.cell(i, 1, t).font = Font(size=10) if t else BODY_FONT
 
 
+# Master List of Equipments order (BSCQMS-MST-PRD-001, Rev 01). History-card tabs follow
+# the SAME location-wise order as the Reports folders and the master list. Machines not in
+# the master list trail, code-ordered. Ordering only — never changes sheet data or names.
+_ML_SERIAL = {
+    "M-C-001": 1, "M-C-002": 2, "M-C-003": 3, "M-C-004": 4, "M-C-019": 5,
+    "EOT-001": 6, "EOT-002": 7, "M-C-015": 8, "M-C-017": 9, "M-C-020": 10,
+    "EOT-004": 11, "EOT-006": 12, "M-C-005": 13, "M-C-006": 14, "M-C-007": 15,
+    "M-C-008": 16, "EOT-005": 17, "EOT-007": 18, "EOT-008": 19, "EOT-009": 20,
+    "EOT-003": 21, "M-C-010": 22, "M-C-011": 23, "M-C-022": 24, "M-C-009": 25,
+    "DG-002": 26, "DG-001": 27,
+}
+
+
+def _loc_sort_key(a):
+    """Sort a machine to its Master-List location slot. Transformer 800 KVA historically
+    filed under M-C-020 maps to M-C-022. Unknown machines trail, ordered by code."""
+    code = str(a.get("code") or "")
+    name = str(a.get("name") or "")
+    sc = re.sub(r'[\\/:*?"<>|]+', "-", code).strip().upper()
+    if sc == "M-C-020" and ("transformer" in name.lower() or "800" in name.lower()):
+        sc = "M-C-022"
+    sl = _ML_SERIAL.get(sc)
+    return (0, sl, "") if sl else (1, 9999, sc)
+
+
 # ------------------------------------------------------------------ main
 def build(logs, breakdowns, assets, employees, holidays=None, prod=None) -> bytes:
     assets = [dict(a) for a in assets]
@@ -829,7 +854,7 @@ def build(logs, breakdowns, assets, employees, holidays=None, prod=None) -> byte
     _cat_sheet(wb.create_sheet("Unscheduled PM"), events, CAT_UNSCHED, prod,
                "UNSCHEDULED PREVENTIVE MAINTENANCE — CORRECTED TIMINGS — Bharat Steel (Chennai) Pvt. Ltd.")
     used = set()
-    for a in sorted(assets, key=lambda x: str(x.get("code") or "")):
+    for a in sorted(assets, key=_loc_sort_key):
         nm = _sheet_name(a.get("code"), a.get("name"))
         base = nm; k = 2
         while nm in used:
