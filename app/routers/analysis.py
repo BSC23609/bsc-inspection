@@ -22,7 +22,7 @@ from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2026-12-31-v8-allmonths"
+ANALYSIS_BUILD = "2027-01-02-v9-final2026"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
@@ -428,6 +428,31 @@ _MON3 = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
          "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
 
 
+# Figures given by the QMS team for a finished year (entered 02-Jan-2027). They replace the
+# calculated % for that year, so a re-run can never overwrite the reported row.
+REJOBJ_FINAL = {
+    2026: {1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0, 5: 0.0, 6: 0.25, 7: 0.71, 8: 1.99,
+           9: 0.54, 10: 0.84, 11: 0.70, 12: 1.39},
+}
+
+
+def _hdr_year(grid: list) -> int:
+    """Year the workbook's month headers belong to ('Apr-26' / '26-Jan' -> 2026), else 0."""
+    for row in grid:
+        if sum(1 for c in row if _hdr_month(c)) < 6:
+            continue
+        seen = defaultdict(int)
+        for c in row:
+            if not _hdr_month(c):
+                continue
+            for part in str(c).strip().replace(" ", "-").split("-"):
+                if part.isdigit() and len(part) in (2, 4):
+                    seen[int(part) if len(part) == 4 else 2000 + int(part)] += 1
+        if seen:
+            return max(seen, key=seen.get)
+    return 0
+
+
 def _hdr_month(label) -> int:
     """Month number from a header like '26-Jan', 'Jan-26', 'Apr-26', '26-Dec' — else 0."""
     s = str(label or "").strip().lower()
@@ -535,8 +560,10 @@ async def rejection_objective(token: str = Query(default=""),
         rj, pc = int(rej.get(mm, 0)), int(lot.get(mm, 0))
         # every month shows a figure: 0% when there are no rejections (NIL), even if no lots
         pct = (rj / pc) if pc else 0.0
-        months.append({"month": mm, "rejected": rj, "lot_size": pc,
-                       "pct": round(pct * 100, 2)})
+        calc = round(pct * 100, 2)
+        final = REJOBJ_FINAL.get(y, {}).get(mm)
+        months.append({"month": mm, "rejected": rj, "lot_size": pc, "calculated_pct": calc,
+                       "pct": calc if final is None else final})
 
     if write == 9:        # debug: show what Graph returns + how detection maps it
         gtok = await graph.get_token()
@@ -559,6 +586,13 @@ async def rejection_objective(token: str = Query(default=""),
         if not obj_row or len(month_col) < 12:
             raise HTTPException(status_code=500,
                                 detail=f"layout check failed (row={obj_row}, months={len(month_col)})")
+        # The workbook covers ONE year. On 1-Jan-2027 the daily job moved to 2027 and wrote 0%
+        # over the whole 2026 row, so never write a year the sheet's headers do not show.
+        wb_year = _hdr_year(grid)
+        if wb_year != y:
+            return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y, "months": months,
+                          "wrote": None,
+                          "skipped": f"workbook is for {wb_year or 'an unknown year'}, not {y}"})
         # month_col / fy_col are 1-based column numbers; graph.col_letter is 0-based.
         def _L(col1: int) -> str:
             return graph.col_letter(col1 - 1)
