@@ -22,7 +22,7 @@ from ..config import AGENT_TOKEN
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
-ANALYSIS_BUILD = "2027-01-02-v9-final2026"
+ANALYSIS_BUILD = "2027-01-02-v10-sheets-processed"
 
 # PDI auto out-of-spec tolerances (same as the PDI form)
 PDI_TOL = {"th": 0.5, "wd": 5.0, "len": 10.0}
@@ -96,6 +96,26 @@ def _rejections(payload):
             types = ["(unspecified)"]
         for t in types:
             yield (_norm(t), qty)
+
+
+def _rej_sheets(payload):
+    """(rejected pieces, sheets processed) of one CTL / Shearing report, the basis of the reported
+    rejection %: rejected pieces / sheets in the processed-quantity table. Each rejection line
+    is counted once, however many defect types it carries; a rejection still counts when the report
+    has no processed quantity, as in the reported figures (Dec 2026: 220 / 15822 = 1.39%)."""
+    p = _payload(payload)
+    pq = p.get("processed_qty")
+    vals = pq.values() if isinstance(pq, dict) else (pq if isinstance(pq, list) else [])
+    sheets = sum(int(_num(v.get("nos")) or 0) for v in vals if isinstance(v, dict))
+    return sum(int(_num(rj.get("qty")) or 0) for rj in (p.get("rejections") or [])
+               if isinstance(rj, dict)), sheets
+
+
+def _rej_pct(pairs):
+    """Rejection % to 2 decimals over (rejected, processed) pairs."""
+    pairs = list(pairs)
+    n = sum(s for _, s in pairs)
+    return round(100.0 * sum(r for r, _ in pairs) / n, 2) if n else 0.0
 
 
 def _pdi_item_oos(it):
@@ -192,20 +212,18 @@ async def inspection_data(
 
     ctl_sheets = sum(int(_num(r.get("sheets_measured")) or 0) for r in ctl)
     ctl_oot = sum(int(_num(r.get("oot_count")) or 0) for r in ctl)
-    ctl_rej = sum(1 for r in ctl if _rej_yes(r.get("rejection_flag")))
     ctl_fp = sum(1 for r in ctl
                  if not _rej_yes(r.get("rejection_flag")) and int(_num(r.get("oot_count")) or 0) == 0)
     kpis.append({"stage": "CTL", "records": len(ctl), "units": ctl_sheets, "units_label": "sheets",
-                 "reject_pct": _pct(ctl_rej, len(ctl)), "reject_label": "Rejection %",
+                 "reject_pct": _rej_pct(_rej_sheets(r.get("payload")) for r in ctl), "reject_label": "Rejection %",
                  "oot_pct": _pct(ctl_oot, ctl_sheets), "rework_pct": None,
                  "first_pass_pct": _pct(ctl_fp, len(ctl))})
 
     shr_sheets = sum(int(_num(r.get("sheets_measured")) or 0) for r in shr)
-    shr_rej = sum(1 for r in shr if _rej_yes(r.get("rejection_flag")))
     shr_rw = sum(1 for r in shr if _rej_yes(r.get("has_reworks")))
     shr_fp = sum(1 for r in shr if not _rej_yes(r.get("rejection_flag")))
     kpis.append({"stage": "Shearing", "records": len(shr), "units": shr_sheets, "units_label": "sheets",
-                 "reject_pct": _pct(shr_rej, len(shr)), "reject_label": "Rejection %",
+                 "reject_pct": _rej_pct(_rej_sheets(r.get("payload")) for r in shr), "reject_label": "Rejection %",
                  "oot_pct": None, "rework_pct": _pct(shr_rw, len(shr)),
                  "first_pass_pct": _pct(shr_fp, len(shr))})
 
@@ -231,7 +249,7 @@ async def inspection_data(
 
     def _sup(mk_):
         return sup.setdefault(mk_, {"make": mk_, "coils": 0, "inw_dmg": 0,
-                                    "ctl_n": 0, "ctl_rej": 0, "shr_n": 0, "shr_rej": 0,
+                                    "ctl": [], "shr": [],
                                     "thdev_sum": 0.0, "thdev_n": 0})
     for r in inward:
         g = _sup(_norm(r.get("make_of_coil")))
@@ -243,25 +261,19 @@ async def inspection_data(
             g["thdev_sum"] += (a - d0); g["thdev_n"] += 1
     for r in ctl:
         g = _sup(_norm(r.get("make")))
-        g["ctl_n"] += 1
-        if _rej_yes(r.get("rejection_flag")):
-            g["ctl_rej"] += 1
+        g["ctl"].append(_rej_sheets(r.get("payload")))
     for r in shr:
         g = _sup(_norm(r.get("make")))
-        g["shr_n"] += 1
-        if _rej_yes(r.get("rejection_flag")):
-            g["shr_rej"] += 1
+        g["shr"].append(_rej_sheets(r.get("payload")))
     suppliers = []
     for g in sup.values():
-        down_n = g["ctl_n"] + g["shr_n"]
-        down_rej = g["ctl_rej"] + g["shr_rej"]
         suppliers.append({
             "make": g["make"], "coils": g["coils"],
             "inward_damage_pct": _pct(g["inw_dmg"], g["coils"]),
             "avg_thk_dev": (round(g["thdev_sum"] / g["thdev_n"], 2) if g["thdev_n"] else None),
-            "ctl_reject_pct": _pct(g["ctl_rej"], g["ctl_n"]),
-            "shr_reject_pct": _pct(g["shr_rej"], g["shr_n"]),
-            "overall_reject_pct": _pct(down_rej, down_n)})
+            "ctl_reject_pct": _rej_pct(g["ctl"]),
+            "shr_reject_pct": _rej_pct(g["shr"]),
+            "overall_reject_pct": _rej_pct(g["ctl"] + g["shr"])})
     suppliers.sort(key=lambda s: (s["overall_reject_pct"], s["inward_damage_pct"]), reverse=True)
 
     # ---- defect / rejection Pareto ----
@@ -321,18 +333,14 @@ async def inspection_data(
         d0["rej_pcs"] += int(rej_pcs or 0)
         d0["lot_pcs"] += int(lot_pcs or 0)
 
-    def _rejpcs(payload):
-        return sum(int(_num(q) or 0) for _, q in _rejections(payload))
     for r in inward:
         _tr(_month(r.get("log_date")), "Inward", _inward_flagged(r))
     for r in ctl:
-        _tr(_month(r.get("log_date")), "CTL", _rej_yes(r.get("rejection_flag")),
-            rej_pcs=_rejpcs(r.get("payload")),
-            lot_pcs=_num(_payload(r.get("payload")).get("lot_size")) or 0)
+        rj, sh = _rej_sheets(r.get("payload"))
+        _tr(_month(r.get("log_date")), "CTL", _rej_yes(r.get("rejection_flag")), rej_pcs=rj, lot_pcs=sh)
     for r in shr:
-        _tr(_month(r.get("log_date")), "Shearing", _rej_yes(r.get("rejection_flag")),
-            rej_pcs=_rejpcs(r.get("payload")),
-            lot_pcs=_num(_payload(r.get("payload")).get("lot_size")) or 0)
+        rj, sh = _rej_sheets(r.get("payload"))
+        _tr(_month(r.get("log_date")), "Shearing", _rej_yes(r.get("rejection_flag")), rej_pcs=rj, lot_pcs=sh)
     for r in pdi:
         items = r.get("items")
         if isinstance(items, str):
@@ -343,8 +351,9 @@ async def inspection_data(
         _tr(_month(r.get("report_date")), "PDI", any(_pdi_item_oos(it) for it in (items or [])))
     trend = sorted(tr.values(), key=lambda d: (d["month"], d["stage"]))
     for d0 in trend:
-        d0["bad_pct"] = _pct(d0["bad"], d0["records"])
-        d0["rej_pct_pcs"] = _pct(d0["rej_pcs"], d0["lot_pcs"])
+        # CTL / Shearing: rejected pieces / sheets processed. Inward / PDI: share of records.
+        d0["bad_pct"] = (_rej_pct([(d0["rej_pcs"], d0["lot_pcs"])]) if d0["stage"] in ("CTL", "Shearing")
+                         else _pct(d0["bad"], d0["records"]))
 
     return _json({"ok": True, "build": ANALYSIS_BUILD,
                   "from": d_from.isoformat(), "to": d_to.isoformat(),
@@ -416,11 +425,9 @@ async def analysis_version():
 # ---------------------------------------------------------------------------
 # Final-inspection rejection objective (Quality Objectives, obj 8) — auto-fill
 #
-# Rejection % per month = (Shearing + CTL rejected pieces) / (Shearing + CTL
-# pieces PRODUCED).  Numerator comes from this app's inspection records
-# (rejection quantities); denominator from the SAP production feed
-# (dpr_lines.csv: completed output pieces, scrap excluded) — the same feed the
-# DPR is built from.  With write=1 it writes the FY row into the Quality
+# Rejection % per month = Shearing rejected pieces / Shearing sheets processed, both from
+# this app's inspection records. This is the method behind the reported 2026 figures
+# (e.g. Jul 56/7908 = 0.71%, Dec 220/15822 = 1.39%).  With write=1 it writes the FY row into the Quality
 # Objectives workbook (sheet "MONTHLY DATA", objective 8), month cells only.
 # ---------------------------------------------------------------------------
 REJOBJ_DRIVE = "b!Arkg84_l_kKKNfx9k5IVutR9-WKl53JMsihvSye-q8SJOxS8srRcRJ8W-QRDZx7f"
@@ -543,10 +550,10 @@ async def rejection_objective(token: str = Query(default=""),
     y = year or date.today().year
     d1, d2 = date(y, 1, 1), date(y, 12, 31)
 
-    # Basis: rejected pieces / TOTAL LOT SIZE per month, Shearing + CTL.
+    # Basis: rejected pieces / sheets processed per month, Shearing.
     rej = defaultdict(int)        # month -> rejected pieces
-    lot = defaultdict(int)        # month -> total lot size (pieces)
-    for tbl, dcol in (("quality_inspection", "log_date"), ("shearing_inspection", "log_date")):
+    lot = defaultdict(int)        # month -> sheets processed
+    for tbl, dcol in (("shearing_inspection", "log_date"),):
         rows = await db.fetch(
             f"SELECT {dcol} AS d, payload FROM {tbl} WHERE {dcol} BETWEEN $1 AND $2", d1, d2)
         for r in rows:
@@ -554,9 +561,9 @@ async def rejection_objective(token: str = Query(default=""),
             if not mstr:
                 continue
             mm = int(mstr[5:7])
-            p = _payload(r["payload"])
-            rej[mm] += sum(int(_num(q) or 0) for _, q in _rejections(r["payload"]))
-            lot[mm] += int(_num(p.get("lot_size")) or 0)
+            rj, sh = _rej_sheets(r["payload"])
+            rej[mm] += rj
+            lot[mm] += sh
 
     months = []
     for mm in range(1, 13):
@@ -565,7 +572,7 @@ async def rejection_objective(token: str = Query(default=""),
         pct = (rj / pc) if pc else 0.0
         calc = round(pct * 100, 2)
         final = REJOBJ_FINAL.get(y, {}).get(mm)
-        months.append({"month": mm, "rejected": rj, "lot_size": pc, "calculated_pct": calc,
+        months.append({"month": mm, "rejected": rj, "sheets_processed": pc, "calculated_pct": calc,
                        "pct": calc if final is None else final})
 
     if write == 9:        # debug: show what Graph returns + how detection maps it
@@ -622,5 +629,5 @@ async def rejection_objective(token: str = Query(default=""),
                 wrote["meta"] = mcell
 
     return _json({"ok": True, "build": ANALYSIS_BUILD, "year": y,
-                  "basis": "rejected pieces / total lot size, Shearing + CTL",
+                  "basis": "rejected pieces / sheets processed, Shearing",
                   "months": months, "wrote": wrote})

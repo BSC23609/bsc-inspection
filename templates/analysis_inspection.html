@@ -70,7 +70,7 @@ table.ia tr:nth-child(even) td{background:#f7f9fc}
 </table></div></div></div>
 
 <div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('gauge',17) }}</span>Per-stage summary</div>
-<div class="panel-body"><div class="ia-cv"><canvas id="ch_kpi"></canvas></div><div class="ia-wrap"><table class="ia">
+<div class="panel-body"><div class="ia-sub">CTL and Shearing rejection % = rejected pieces ÷ sheets processed.</div><div class="ia-cv"><canvas id="ch_kpi"></canvas></div><div class="ia-wrap"><table class="ia">
   <thead><tr><th>Stage</th><th class="num">Rejection / Damage %</th><th class="num">OOT %</th><th class="num">Rework %</th><th class="num">First-pass %</th></tr></thead>
   <tbody id="kpi_rows"><tr><td colspan="5" style="padding:16px;color:var(--muted)">Loading…</td></tr></tbody>
 </table></div></div></div>
@@ -88,7 +88,7 @@ table.ia tr:nth-child(even) td{background:#f7f9fc}
 </table></div></div></div>
 
 <div class="panel" style="margin-top:16px"><div class="panel-head"><span class="hi">{{ icon('calendar',17) }}</span>Monthly trend</div>
-<div class="panel-body"><div class="ia-sub">Share of records with a rejection / damage / out-of-spec, by month and stage.</div><div class="ia-cv"><canvas id="ch_trend"></canvas></div><div class="ia-wrap"><table class="ia">
+<div class="panel-body"><div class="ia-sub">CTL and Shearing: rejected pieces ÷ sheets processed. Inward and PDI: share of records with damage / out-of-spec.</div><div class="ia-cv"><canvas id="ch_trend"></canvas></div><div class="ia-wrap"><table class="ia">
   <thead><tr><th>Month</th><th>Stage</th><th class="num">Records</th><th class="num">With defect</th><th class="num">Defect %</th></tr></thead>
   <tbody id="trend_rows"><tr><td colspan="5" style="padding:16px;color:var(--muted)">—</td></tr></tbody>
 </table></div></div></div>
